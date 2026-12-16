@@ -1,0 +1,65 @@
+{
+ "duration": 45.38,
+ "segments": [
+  {
+   "id": "date",
+   "caption": "September 9, 1947. Harvard University.",
+   "start": 0.6,
+   "end": 4.446
+  },
+  {
+   "id": "relays",
+   "caption": "The Mark II is a giant computer, packed with thousands of clicking switches called relays.",
+   "start": 4.996,
+   "end": 10.205
+  },
+  {
+   "id": "wrong",
+   "caption": "But today... something is wrong.",
+   "start": 10.655,
+   "end": 12.329
+  },
+  {
+   "id": "search",
+   "caption": "The team checks panel after panel, until, inside relay #70, they find the problem.",
+   "start": 12.829,
+   "end": 18.65
+  },
+  {
+   "id": "moth",
+   "caption": "A moth.",
+   "start": 19.35,
+   "end": 19.97
+  },
+  {
+   "id": "logbook",
+   "caption": "They tape it into the logbook, and write: \u201cFirst actual case of bug being found.\u201d",
+   "start": 20.77,
+   "end": 25.318
+  },
+  {
+   "id": "decades",
+   "caption": "Engineers had called glitches \u201cbugs\u201d for decades. This time, the bug was real.",
+   "start": 25.918,
+   "end": 30.807
+  },
+  {
+   "id": "hopper",
+   "caption": "Grace Hopper, a programmer on the team, loved telling this story.",
+   "start": 31.357,
+   "end": 34.989
+  },
+  {
+   "id": "today",
+   "caption": "And today, every coder on Earth still hunts bugs.",
+   "start": 35.389,
+   "end": 38.225
+  },
+  {
+   "id": "outro",
+   "caption": "This is TechQissa. Stories behind the technology we use every day.",
+   "start": 38.925,
+   "end": 43.18
+  }
+ ]
+}
