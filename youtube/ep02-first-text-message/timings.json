@@ -1,0 +1,59 @@
+{
+ "duration": 40.658,
+ "segments": [
+  {
+   "id": "hook",
+   "caption": "The first text message ever sent was just two words.",
+   "start": 0.5,
+   "end": 3.558
+  },
+  {
+   "id": "date",
+   "caption": "December 3, 1992. Newbury, England.",
+   "start": 4.058,
+   "end": 7.347
+  },
+  {
+   "id": "engineer",
+   "caption": "22-year-old engineer Neil Papworth is testing a new messaging system for Vodafone.",
+   "start": 7.847,
+   "end": 13.457
+  },
+  {
+   "id": "computer",
+   "caption": "There's no way to type a text on a phone yet, so he uses a computer.",
+   "start": 13.907,
+   "end": 17.773
+  },
+  {
+   "id": "message",
+   "caption": "Merry Christmas.",
+   "start": 18.273,
+   "end": 19.204
+  },
+  {
+   "id": "send",
+   "caption": "It flies to Vodafone director Richard Jarvis, at the office Christmas party.",
+   "start": 20.104,
+   "end": 24.674
+  },
+  {
+   "id": "noreply",
+   "caption": "But Jarvis couldn't even text back. That only became possible the next year.",
+   "start": 25.174,
+   "end": 29.561
+  },
+  {
+   "id": "today",
+   "caption": "Today, we send billions of messages every single day.",
+   "start": 30.061,
+   "end": 33.504
+  },
+  {
+   "id": "outro",
+   "caption": "This is TechQissa. Stories behind the technology we use every day.",
+   "start": 34.204,
+   "end": 38.459
+  }
+ ]
+}
