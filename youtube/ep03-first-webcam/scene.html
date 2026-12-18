@@ -1,0 +1,1166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The first webcam</title>
+<style>
+  @font-face { font-family: "Space Grotesk"; font-weight: 500; src: url(fonts/SpaceGrotesk-Medium.woff2) format("woff2"); }
+  @font-face { font-family: "Space Grotesk"; font-weight: 700; src: url(fonts/SpaceGrotesk-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "Playfair Display"; font-weight: 700; src: url(fonts/PlayfairDisplay-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "VT323"; font-weight: 400; src: url(fonts/VT323-Regular.woff2) format("woff2"); }
+  html, body { margin: 0; height: 100%; background: #05090f; }
+  body { display: grid; place-items: center; }
+  canvas { max-height: 100vh; max-width: 100vw; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="timings.js"></script>
+<script>
+// TechQissa, episode 3: "The first webcam". A 1080x1920 YouTube Short.
+// Each frame is a pure function of time, so the page plays live or renders frame by frame.
+'use strict';
+const W = 1080, H = 1920, DURATION = Math.ceil(TIMINGS.duration * 10) / 10;
+const RENDER = new URLSearchParams(location.search).has('render');
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const C = {
+  gold0: '#f8dc93', gold1: '#d49a3a', cyan: '#62d6e8', cream: '#f4e9d0', red: '#ff5a5a',
+  amber: '#ffcf6b', ink: '#1e2a40', navy: '#0a1424', phos: '#8dffb0', lcdInk: '#1c2a12', pine: '#2f8f5b',
+};
+const TAU = Math.PI * 2;
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = x => (x = clamp(x), x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const easeOut = x => 1 - Math.pow(1 - clamp(x), 3);
+const back = x => { x = clamp(x); const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+function rng(a) {
+  return () => {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const font = (w, s, f) => `${w} ${s}px "${f}"`;
+function gold(g, y0, y1) {
+  const gr = g.createLinearGradient(0, y0, 0, y1);
+  gr.addColorStop(0, C.gold0); gr.addColorStop(1, C.gold1);
+  return gr;
+}
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function newLayer() { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }
+function sparkle(g, x, y, r, color) {
+  if (r <= 0) return;
+  g.beginPath(); g.moveTo(x, y - r);
+  g.quadraticCurveTo(x, y, x + r, y); g.quadraticCurveTo(x, y, x, y + r);
+  g.quadraticCurveTo(x, y, x - r, y); g.quadraticCurveTo(x, y, x, y - r);
+  g.fillStyle = color; g.fill();
+}
+function checkMark(g, x, y, s, color, lw) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = color; g.lineWidth = lw / s; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-0.36, 0.02); g.lineTo(-0.11, 0.27); g.lineTo(0.38, -0.28); g.stroke();
+  g.restore();
+}
+function partialLine(g, pts, f) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let left = total * clamp(f);
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length && left > 0; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], d = Math.hypot(x1 - x0, y1 - y0), u = Math.min(1, left / d);
+    g.lineTo(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u); left -= d;
+  }
+  g.stroke();
+}
+function drawPill(g, x, y, text, k, color = C.gold0) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.font = font(700, 34, 'Space Grotesk'); g.letterSpacing = '4px';
+  const w = g.measureText(text).width + 56;
+  g.fillStyle = 'rgba(8,16,30,0.92)'; rrect(g, -w / 2, -36, w, 72, 36); g.fill();
+  g.strokeStyle = color; g.lineWidth = 3; g.stroke();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 2, 3);
+  g.restore();
+}
+// a speech bubble centred on the origin, with its tail at the bottom left (side -1) or right (1)
+function bubblePath(g, w, h, r, side, tail = 1) {
+  const x0 = -w / 2, y0 = -h / 2, x1 = w / 2, y1 = h / 2, tw = 36 * tail, td = 62 * tail;
+  const bx = side * (w / 2 - r - tw);
+  g.beginPath();
+  g.moveTo(x0 + r, y0);
+  g.arcTo(x1, y0, x1, y1, r);
+  g.arcTo(x1, y1, x0, y1, r);
+  g.lineTo(bx + tw, y1); g.lineTo(bx + side * tw * 1.2, y1 + td); g.lineTo(bx - tw, y1);
+  g.arcTo(x0, y1, x0, y0, r);
+  g.arcTo(x0, y0, x1, y0, r);
+  g.closePath();
+}
+function drawEnvelope(g, x, y, s, color, a = 1) {
+  if (a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  rrect(g, -45, -30, 90, 60, 9); g.fillStyle = color; g.fill();
+  g.strokeStyle = 'rgba(10,20,36,0.6)'; g.lineWidth = 5; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-39, -23); g.lineTo(0, 7); g.lineTo(39, -23); g.stroke();
+  g.restore();
+}
+function drawPin(g, x, y, s, color) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = color; g.beginPath();
+  g.moveTo(0, 30); g.bezierCurveTo(-8, 18, -24, 4, -24, -10); g.arc(0, -10, 24, Math.PI, 0); g.bezierCurveTo(24, 4, 8, 18, 0, 30);
+  g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.92)'; g.beginPath(); g.arc(0, -10, 9, 0, TAU); g.fill();
+  g.restore();
+}
+
+// ---------- when things are said ----------
+// Each narrated line is split into phrases at its punctuation. Phrase edges snap to the pauses
+// that audio/align.py found in the voice; words share a phrase in proportion to their length.
+const IDS = ['hook', 'date', 'problem', 'camera', 'web', 'sold', 'outro'];
+function wordWeight(w) {
+  const core = w.replace(/[^A-Za-z0-9#]/g, '');
+  const digits = core.replace(/\D/g, '').length;   // numbers are read out in full
+  return (digits ? digits * 3 + 3 : 0) + (core.length - digits) + 1.5;
+}
+function buildLine(s) {
+  const words = s.caption.split(/\s+/);
+  const groups = [[]];
+  words.forEach((w, i) => {
+    groups[groups.length - 1].push(i);
+    if (i < words.length - 1 && /[,.:;!?…]["”’]?$/.test(w)) groups.push([]);
+  });
+  const gw = groups.map(p => p.reduce((a, i) => a + wordWeight(words[i]), 0));
+  const GAP = 4, total = gw.reduce((a, b) => a + b, 0) + GAP * (groups.length - 1);
+  const span = s.end - s.start, pauses = s.pauses || [];
+  const bounds = [];
+  let from = s.start, cum = 0, used = -1;
+  groups.forEach((p, k) => {
+    cum += gw[k];
+    if (k === groups.length - 1) { bounds.push([from, s.end]); return; }
+    const expect = s.start + span * (cum + GAP * k + GAP / 2) / total;
+    let best = -1, score = Infinity;
+    pauses.forEach(([a, b], j) => {
+      const d = Math.abs((a + b) / 2 - expect), sc = d - 0.6 * (b - a);
+      if (j > used && d < 0.9 && sc < score) { score = sc; best = j; }
+    });
+    if (best >= 0) { bounds.push([from, pauses[best][0]]); from = pauses[best][1]; used = best; }
+    else { bounds.push([from, expect - 0.08]); from = expect + 0.08; }
+  });
+  const out = [];
+  groups.forEach((p, k) => {
+    const [a, b] = bounds[k], sw = p.reduce((x, i) => x + wordWeight(words[i]), 0);
+    let acc = 0;
+    p.forEach(i => {
+      const t0 = a + (b - a) * acc / sw;
+      acc += wordWeight(words[i]);
+      out[i] = { w: words[i], t0, t1: a + (b - a) * acc / sw, ph: k };
+    });
+  });
+  return { words: out, phrases: bounds.map(([a, b], k) => ({ t0: a, t1: b, idx: groups[k] })) };
+}
+const norm = w => w.toLowerCase().replace(/[^a-z0-9#]/g, '');
+const SCN = IDS.map((id, i) => {
+  const sg = TIMINGS.segments[i];
+  if (sg.id !== id) throw new Error('timings out of order: ' + sg.id);
+  return { id, seg: sg, line: buildLine(sg), t0: i === 0 ? 0 : sg.start - 0.22 };
+});
+SCN.forEach((s, i) => {
+  s.t1 = i < SCN.length - 1 ? SCN[i + 1].t0 : DURATION;
+  s.L = s.t1 - s.t0;
+  // the scene's own line, in scene-local seconds
+  s.P = k => s.line.phrases[k].t0 - s.t0;
+  s.PE = k => s.line.phrases[k].t1 - s.t0;
+  s.W = k => s.line.words[k].t0 - s.t0;
+  s.Wf = word => {
+    const i = s.line.words.findIndex(w => norm(w.w) === word);
+    if (i < 0) throw new Error(`no "${word}" in ${s.id}`);
+    return s.W(i);
+  };
+});
+const S = Object.fromEntries(SCN.map(s => [s.id, s]));
+
+// ---------- background, dust, vignette ----------
+const BG = newLayer(), VIG = newLayer();
+function buildBackground() {
+  const g = BG.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#173159'); gr.addColorStop(0.5, '#0f2244'); gr.addColorStop(1, '#091428');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  const rnd = rng(11);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (let i = 0; i < 40; i++) {           // faint circuit traces at the edges
+    const left = i % 2 === 0, dir = left ? 1 : -1;
+    let x = left ? rnd() * 150 : W - rnd() * 150, y = 120 + rnd() * (H - 240);
+    g.strokeStyle = `rgba(98,214,232,${0.04 + rnd() * 0.06})`; g.lineWidth = 2 + rnd() * 2;
+    g.beginPath(); g.moveTo(x - dir * 200, y);
+    x += dir * (30 + rnd() * 110); g.lineTo(x, y);
+    const d = (rnd() < 0.5 ? -1 : 1) * (20 + rnd() * 80);
+    x += dir * Math.abs(d); y += d; g.lineTo(x, y);
+    x += dir * (20 + rnd() * 80); g.lineTo(x, y); g.stroke();
+    g.beginPath(); g.arc(x, y, 5 + rnd() * 3, 0, TAU); g.fillStyle = '#0b1830'; g.fill(); g.stroke();
+  }
+  const v = VIG.getContext('2d');
+  const vg = v.createRadialGradient(W / 2, H * 0.45, H * 0.3, W / 2, H * 0.45, H * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,4,10,0.5)');
+  v.fillStyle = vg; v.fillRect(0, 0, W, H);
+}
+function drawDust(g, t) {
+  for (let i = 0; i < 44; i++) {
+    const sp = 12 + 30 * hash(i + 200), span = H + 100;
+    const x = hash(i) * W + Math.sin(t * 0.4 + i) * 24;
+    const y = (((hash(i + 100) * span - t * sp) % span) + span) % span - 50;
+    g.fillStyle = `rgba(200,230,255,${0.05 + 0.14 * hash(i + 400)})`;
+    g.beginPath(); g.arc(x, y, 1.2 + 2.4 * hash(i + 300), 0, TAU); g.fill();
+  }
+}
+
+// ---------- scenes ----------
+// Each scene draws onto its own transparent layer in scene-local time lt.
+
+// ---------- the coffee machine, the camera picture, the monitors ----------
+// A glass jug standing on its bottom centre (x, y); level is how full it is, 0 to 1.
+function drawJug(g, x, y, s, level) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  const body = () => {
+    g.beginPath(); g.moveTo(-70, -150);
+    g.bezierCurveTo(-96, -110, -108, -40, -100, -14); g.quadraticCurveTo(-96, 0, -78, 0);
+    g.lineTo(78, 0); g.quadraticCurveTo(96, 0, 100, -14); g.bezierCurveTo(108, -40, 96, -110, 70, -150);
+    g.closePath();
+  };
+  body(); g.save(); g.clip();
+  g.fillStyle = 'rgba(200,225,240,0.18)'; g.fillRect(-120, -160, 240, 170);
+  if (level > 0) {
+    const top = -6 - 134 * level, cg = g.createLinearGradient(0, top, 0, 0);
+    cg.addColorStop(0, '#6e3d20'); cg.addColorStop(1, '#2a150a');
+    g.fillStyle = cg; g.fillRect(-120, top, 240, 200);
+    g.fillStyle = 'rgba(196,128,76,0.6)'; g.fillRect(-120, top, 240, 7);
+  }
+  g.restore();
+  body(); g.strokeStyle = 'rgba(220,240,255,0.8)'; g.lineWidth = 6; g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 9; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(-62, -118); g.quadraticCurveTo(-84, -70, -78, -30); g.stroke();
+  g.fillStyle = '#1c1f26'; rrect(g, -80, -178, 160, 36, 10); g.fill();
+  g.fillStyle = '#2c313b'; rrect(g, -60, -194, 120, 20, 8); g.fill();
+  g.beginPath(); g.moveTo(-80, -176); g.lineTo(-106, -188); g.lineTo(-80, -150); g.closePath(); g.fillStyle = '#1c1f26'; g.fill();
+  g.strokeStyle = '#1c1f26'; g.lineWidth = 18;
+  g.beginPath(); g.moveTo(74, -160); g.quadraticCurveTo(142, -150, 140, -90); g.quadraticCurveTo(138, -48, 96, -40); g.stroke();
+  g.restore();
+}
+// A drip coffee machine standing on (x, y); x is the middle of the jug.
+function drawMachine(g, x, y, s, level, o = {}) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  const bg = g.createLinearGradient(-170, 0, 210, 0); bg.addColorStop(0, '#363c48'); bg.addColorStop(1, '#262b34');
+  g.fillStyle = bg;
+  rrect(g, 104, -430, 100, 430, 18); g.fill();                 // water tank column
+  rrect(g, -164, -444, 368, 112, 24); g.fill();                // hood
+  rrect(g, -176, -28, 392, 28, 10); g.fill();                  // base
+  g.fillStyle = '#4a5160'; rrect(g, -152, -436, 344, 16, 8); g.fill();
+  g.fillStyle = '#20242c'; g.beginPath(); g.moveTo(-118, -332); g.lineTo(100, -332); g.lineTo(64, -262); g.lineTo(-82, -262); g.closePath(); g.fill();
+  g.fillStyle = 'rgba(140,200,240,0.28)'; rrect(g, 126, -404, 24, 220, 11); g.fill();
+  g.fillStyle = '#15181e'; rrect(g, -116, -38, 232, 12, 5); g.fill();
+  g.fillStyle = '#15181e'; rrect(g, 130, -124, 52, 36, 9); g.fill();
+  const on = o.on ?? 1;
+  if (on > 0) { g.fillStyle = `rgba(255,122,74,${0.35 * on})`; g.beginPath(); g.arc(156, -106, 20, 0, TAU); g.fill(); }
+  g.fillStyle = on > 0.5 ? '#ff7a4a' : '#5a2a20'; g.beginPath(); g.arc(156, -106, 9, 0, TAU); g.fill();
+  g.restore();
+  drawJug(g, x, y - 38 * s, s * 0.95, level);
+  if (level > 0.05 && o.steam !== false && o.lt !== undefined) {       // steam over hot coffee
+    g.save(); g.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const ph = (o.lt * 0.6 + i / 3) % 1, x0 = x + (i - 1) * 26 * s, y0 = y - 250 * s - ph * 120 * s;
+      g.strokeStyle = `rgba(235,240,250,${0.28 * Math.sin(Math.PI * ph)})`; g.lineWidth = 9 * s;
+      g.beginPath(); g.moveTo(x0, y0 + 50 * s);
+      g.bezierCurveTo(x0 - 20 * s, y0 + 25 * s, x0 + 20 * s, y0 + 15 * s, x0, y0 - 10 * s); g.stroke();
+    }
+    g.restore();
+  }
+}
+
+// What the camera saw: drawn small, then turned into a grainy 5-bit grey picture (128 x 128).
+const FEED = document.createElement('canvas'); FEED.width = FEED.height = 128;
+const FEED_JUG = { x: 54, y: 76, r: 30 };        // where the jug sits in that picture
+function renderFeed(level, t) {
+  const f = FEED.getContext('2d');
+  f.setTransform(1, 0, 0, 1, 0, 0);
+  const wg = f.createLinearGradient(0, 0, 0, 100); wg.addColorStop(0, '#c4bfb4'); wg.addColorStop(1, '#8e897f');
+  f.fillStyle = wg; f.fillRect(0, 0, 128, 100);
+  f.fillStyle = '#4d4842'; f.fillRect(0, 100, 128, 28);
+  f.fillStyle = '#dcd6ca'; f.fillRect(0, 98, 128, 3);
+  drawMachine(f, 54, 100, 0.2, level, { steam: false });
+  f.fillStyle = '#ece7dc'; f.fillRect(102, 86, 13, 13);
+  f.strokeStyle = '#ece7dc'; f.lineWidth = 2.4; f.beginPath(); f.arc(115.5, 92, 3.6, -1.3, 1.3); f.stroke();
+  const id = f.getImageData(0, 0, 128, 128), d = id.data, r = rng(Math.floor(t * 12) + 99);
+  for (let i = 0; i < d.length; i += 4) {
+    const px = (i / 4) % 128, py = Math.floor(i / 512), vg = 1 - 0.35 * Math.pow(Math.hypot(px - 64, py - 64) / 90, 2);
+    let v = (0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]) * vg;
+    v = (v - 128) * 1.15 + 128 + (r() - 0.5) * 18;
+    v = Math.round(clamp(v, 0, 255) / 8) * 8;
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  f.putImageData(id, 0, 0);
+}
+// TV static, for a screen with no picture yet
+const NOISE = document.createElement('canvas'); NOISE.width = NOISE.height = 90;
+function renderNoise(t) {
+  const n = NOISE.getContext('2d'), id = n.createImageData(90, 90), r = rng(Math.floor(t * 30) + 7);
+  for (let i = 0; i < id.data.length; i += 4) {
+    const v = 30 + r() * 190; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255;
+  }
+  n.putImageData(id, 0, 0);
+}
+function drawLive(g, x, y, s, lt) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = 'rgba(0,0,0,0.6)'; rrect(g, 0, 0, 116, 42, 9); g.fill();
+  g.fillStyle = Math.sin(lt * 6) > -0.3 ? '#ff4a4a' : '#7a2626'; g.beginPath(); g.arc(21, 21, 9, 0, TAU); g.fill();
+  g.fillStyle = '#ffffff'; g.font = font(700, 25, 'Space Grotesk'); g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText('LIVE', 38, 22);
+  g.restore();
+}
+// The camera picture on a screen: a small square window in the middle of a dark desktop.
+function feedPic(lt, o = {}) {
+  return (g, x, y, w, h) => {
+    g.fillStyle = '#1b2129'; g.fillRect(x, y, w, h);
+    const m = Math.round(h * 0.06), side = h - 2 * m, fx = x + (w - side) / 2, fy = y + m;
+    g.imageSmoothingEnabled = false; g.drawImage(FEED, fx, fy, side, side); g.imageSmoothingEnabled = true;
+    if (o.live !== false) drawLive(g, fx + side * 0.04, fy + side * 0.045, side / 420, lt);
+    if (o.after) o.after(g, fx, fy, side);
+  };
+}
+// A beige early-90s monitor around a screen centred on (x, y); pic(g, x, y, w, h) paints the screen.
+function drawMonitor(g, x, y, w, h, pic, o = {}) {
+  const b = o.bezel ?? Math.round(0.12 * w);
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 40; g.shadowOffsetY = 16;
+  if (o.stand) { g.fillStyle = '#b5a685'; rrect(g, x - w * 0.22, y + h / 2 + b * 1.1, w * 0.44, b * 0.9, b * 0.3); g.fill(); }
+  const cg = g.createLinearGradient(0, y - h / 2 - b, 0, y + h / 2 + b * 1.3);
+  cg.addColorStop(0, '#ece2cb'); cg.addColorStop(1, '#c6b796');
+  g.fillStyle = cg; rrect(g, x - w / 2 - b, y - h / 2 - b, w + 2 * b, h + b * 2.3, b * 0.55); g.fill();
+  g.restore();
+  g.fillStyle = '#a7987a'; rrect(g, x - w / 2 - b * 0.35, y - h / 2 - b * 0.35, w + b * 0.7, h + b * 0.7, b * 0.32); g.fill();
+  g.save(); rrect(g, x - w / 2, y - h / 2, w, h, b * 0.22); g.clip();
+  g.fillStyle = '#0b100d'; g.fillRect(x - w / 2, y - h / 2, w, h);
+  if (pic) pic(g, x - w / 2, y - h / 2, w, h);
+  g.fillStyle = 'rgba(0,0,0,0.13)';
+  for (let yy = y - h / 2; yy < y + h / 2; yy += 4) g.fillRect(x - w / 2, yy, w, 2);
+  const gl = g.createRadialGradient(x - w * 0.22, y - h * 0.3, 10, x, y, w * 0.8);
+  gl.addColorStop(0, 'rgba(255,255,255,0.11)'); gl.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gl; g.fillRect(x - w / 2, y - h / 2, w, h);
+  g.restore();
+  if (o.led !== undefined) {
+    g.fillStyle = o.led ? '#7dff9a' : '#3a4a3e';
+    g.beginPath(); g.arc(x + w / 2 + b * 0.1, y + h / 2 + b * 0.82, Math.max(4, b * 0.08), 0, TAU); g.fill();
+  }
+}
+// switching a screen on (u from 0 to 1) and off (u from 0 to 1)
+function crtOn(pic, u) {
+  return (g, x, y, w, h) => {
+    if (u <= 0) return;
+    const cx = x + w / 2, cy = y + h / 2;
+    if (u < 0.3) { const k = u / 0.3; g.fillStyle = 'rgba(225,255,235,0.95)'; g.fillRect(cx - w * k / 2, cy - 3, w * k, 6); return; }
+    const k = easeOut((u - 0.3) / 0.7);
+    g.save(); g.translate(cx, cy); g.scale(1, Math.max(0.02, k)); g.translate(-cx, -cy); pic(g, x, y, w, h); g.restore();
+    if (k < 1) { g.fillStyle = `rgba(225,255,235,${0.7 * (1 - k)})`; g.fillRect(x, y, w, h); }
+  };
+}
+function crtOff(pic, u) {
+  return (g, x, y, w, h) => {
+    const cx = x + w / 2, cy = y + h / 2;
+    if (u <= 0) { pic(g, x, y, w, h); return; }
+    if (u < 0.45) {
+      const k = Math.pow(u / 0.45, 2), sy = lerp(1, 0.012, k);
+      g.save(); g.translate(cx, cy); g.scale(1 + 0.04 * k, sy); g.translate(-cx, -cy); pic(g, x, y, w, h); g.restore();
+      g.fillStyle = `rgba(235,255,240,${0.85 * k})`; g.fillRect(x, cy - h * sy / 2, w, h * sy);
+      return;
+    }
+    if (u < 0.75) { const k = (u - 0.45) / 0.3, lw = lerp(w, 10, easeOut(k)); g.fillStyle = 'rgba(235,255,240,0.95)'; g.fillRect(cx - lw / 2, cy - 3, lw, 6); return; }
+    const k = 1 - (u - 0.75) / 0.25;
+    if (k > 0) {
+      const rg = g.createRadialGradient(cx, cy, 0, cx, cy, 26 * k);
+      rg.addColorStop(0, 'rgba(235,255,240,1)'); rg.addColorStop(1, 'rgba(235,255,240,0)');
+      g.fillStyle = rg; g.fillRect(cx - 30, cy - 30, 60, 60);
+    }
+  };
+}
+function drawStamp(g, x, y, text, k, rot = -0.16, color = C.red, size = 64) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.rotate(rot); const sc = lerp(2.3, 1, easeOut(k)); g.scale(sc, sc);
+  g.globalAlpha *= clamp(k * 3);
+  g.font = font(700, size, 'Space Grotesk'); g.letterSpacing = `${Math.round(size / 10)}px`;
+  const w = g.measureText(text).width + size * 0.8, h = size * 1.45;
+  g.fillStyle = 'rgba(255,255,255,0.12)'; rrect(g, -w / 2, -h / 2, w, h, size * 0.22); g.fill();
+  g.strokeStyle = color; g.lineWidth = size / 8; g.stroke();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, size / 20, size * 0.06);
+  g.letterSpacing = '0px'; g.restore();
+}
+function drawCross(g, x, y, r, a) {
+  if (a <= 0) return;
+  g.save(); g.globalAlpha *= a; g.strokeStyle = C.red; g.lineWidth = r * 0.28; g.lineCap = 'round';
+  g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 12;
+  g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke();
+  g.restore();
+}
+function drawYear(g, text, k, y = 420) {
+  if (k <= 0) return;
+  g.save(); g.translate(540, y); g.scale(k, k);
+  g.font = font(700, 140, 'Playfair Display'); g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 24; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -60, 60); g.fillText(text, 0, 0);
+  g.restore();
+}
+
+// 1. The world's first webcam had one job: watching a coffee pot.
+const MON = { x: 540, y: 935, w: 600, h: 450 };
+function sHook(g, lt, s) {
+  renderFeed(0.72, lt); renderNoise(lt);
+  const tW = s.Wf('watching'), tC = s.Wf('coffee');
+  const mk = back(seg(lt, 0.05, 0.45)), reveal = ease(seg(lt, tW - 0.12, tW + 0.4));
+  g.save(); g.translate(MON.x, MON.y); g.scale(mk, mk); g.translate(-MON.x, -MON.y);
+  drawMonitor(g, MON.x, MON.y, MON.w, MON.h, (g2, x, y, w, h) => {
+    feedPic(lt)(g2, x, y, w, h);
+    if (reveal < 1) {
+      const cut = y + h * reveal;
+      g2.save(); g2.beginPath(); g2.rect(x, cut, w, y + h - cut); g2.clip();
+      g2.imageSmoothingEnabled = false; g2.drawImage(NOISE, x, y, w, h); g2.imageSmoothingEnabled = true;
+      g2.fillStyle = 'rgba(0,0,0,0.55)'; rrect(g2, x + w / 2 - 150, y + h / 2 - 40, 300, 80, 12); g2.fill();
+      g2.fillStyle = Math.sin(lt * 7) > -0.4 ? '#e8f4ff' : 'rgba(232,244,255,0.35)';
+      g2.font = font(400, 64, 'VT323'); g2.textAlign = 'center'; g2.textBaseline = 'middle';
+      g2.fillText(lt < s.Wf('webcam') - 0.05 ? 'NO SIGNAL' : 'CAMERA 1', x + w / 2, y + h / 2 + 3);
+      g2.restore();
+      if (reveal > 0) { g2.fillStyle = 'rgba(225,255,235,0.8)'; g2.fillRect(x, cut - 3, w, 6); }
+    }
+  }, { led: 1 });
+  g.restore();
+  const ck = seg(lt, tC - 0.1, tC + 0.45);            // circle the coffee pot
+  if (ck > 0) {
+    const side = MON.h - 2 * Math.round(MON.h * 0.06), fx = MON.x - side / 2, fy = MON.y - MON.h / 2 + Math.round(MON.h * 0.06);
+    const jx = fx + FEED_JUG.x / 128 * side, jy = fy + FEED_JUG.y / 128 * side, r = FEED_JUG.r / 128 * side * 1.25;
+    g.save(); g.strokeStyle = C.gold0; g.lineWidth = 8; g.lineCap = 'round';
+    g.shadowColor = 'rgba(248,220,147,0.7)'; g.shadowBlur = 18;
+    g.beginPath(); g.arc(jx, jy, r, -Math.PI / 2, -Math.PI / 2 + TAU * ease(ck)); g.stroke();
+    g.restore();
+    drawPill(g, jx + r * 0.2 + 150, jy - r - 30, 'COFFEE POT', back(seg(lt, tC + 0.1, tC + 0.4)));
+  }
+}
+
+// 2. University of Cambridge, 1991.
+function drawCollege(g, cx, gy, s, lt) {
+  g.save(); g.translate(cx, gy); g.scale(s, s);
+  const stone = '#6f6250', dark = '#564b3d', light = '#857560';
+  const win = (x, y, w, h) => {
+    g.beginPath(); g.moveTo(x, y + h); g.lineTo(x, y + w / 2); g.arc(x + w / 2, y + w / 2, w / 2, Math.PI, 0); g.lineTo(x + w, y + h); g.closePath();
+  };
+  g.fillStyle = stone; g.fillRect(-430, -300, 860, 300);
+  for (let x = -430; x < 430; x += 40) g.fillRect(x, -324, 22, 26);
+  g.fillStyle = light; g.fillRect(-150, -430, 300, 430);
+  for (let x = -150; x < 150; x += 40) g.fillRect(x, -454, 22, 26);
+  for (const tx of [-150, 150]) {
+    g.fillStyle = dark; g.fillRect(tx - 40, -540, 80, 540);
+    for (let k = 0; k < 3; k++) g.fillRect(tx - 40 + k * 30, -564, 20, 26);
+    g.beginPath(); g.moveTo(tx - 14, -564); g.lineTo(tx, -626); g.lineTo(tx + 14, -564); g.fill();
+  }
+  g.fillStyle = '#1b150e'; g.beginPath(); g.moveTo(-74, 0); g.lineTo(-74, -150); g.quadraticCurveTo(0, -262, 74, -150); g.lineTo(74, 0); g.closePath(); g.fill();
+  g.strokeStyle = dark; g.lineWidth = 10; g.stroke();
+  const lit = (i) => 0.75 + 0.25 * Math.sin(lt * 1.3 + i * 2.1);
+  let i = 0;
+  for (const side of [-1, 1]) for (const row of [0, 1]) for (let c = 0; c < 4; c++) {
+    const x = side * (200 + c * 58) - 22, y = -268 + row * 120;
+    win(x, y, 44, 82);
+    const wg = g.createLinearGradient(0, y, 0, y + 82); wg.addColorStop(0, '#ffd98a'); wg.addColorStop(1, '#e39a3c');
+    g.globalAlpha = lit(i++); g.fillStyle = wg; g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = dark; g.lineWidth = 6; g.stroke();
+  }
+  win(-40, -372, 80, 120);
+  const og = g.createLinearGradient(0, -372, 0, -252); og.addColorStop(0, '#ffe3a1'); og.addColorStop(1, '#e8a447');
+  g.fillStyle = og; g.fill(); g.strokeStyle = dark; g.lineWidth = 7; g.stroke();
+  g.beginPath(); g.moveTo(0, -372); g.lineTo(0, -252); g.moveTo(-40, -316); g.lineTo(40, -316); g.stroke();
+  g.restore();
+}
+function drawBike(g, x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = '#141a24'; g.lineWidth = 7; g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const wx of [-62, 62]) { g.beginPath(); g.arc(wx, -40, 40, 0, TAU); g.stroke(); }
+  g.beginPath(); g.moveTo(-62, -40); g.lineTo(-14, -40); g.lineTo(-30, -96); g.lineTo(40, -96); g.lineTo(62, -40);
+  g.moveTo(-14, -40); g.lineTo(40, -96); g.moveTo(-30, -96); g.lineTo(-36, -112); g.moveTo(-50, -114); g.lineTo(-22, -114);
+  g.moveTo(40, -96); g.lineTo(34, -126); g.lineTo(54, -132); g.stroke();
+  g.restore();
+}
+function drawFlap(g, x, y, w, h, from, to, f) {
+  const face = (d, top, sy = 1) => {
+    g.save(); g.translate(x, y); g.scale(1, sy);
+    g.beginPath(); top ? g.rect(-w / 2, -h / 2, w, h / 2) : g.rect(-w / 2, 0, w, h / 2); g.clip();
+    g.fillStyle = top ? '#18253d' : '#131e33'; rrect(g, -w / 2, -h / 2, w, h, 18); g.fill();
+    g.fillStyle = C.cream; g.font = font(700, h * 0.72, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(d, 0, h * 0.04);
+    g.restore();
+  };
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 24; g.shadowOffsetY = 10;
+  g.fillStyle = '#131e33'; rrect(g, x - w / 2, y - h / 2, w, h, 18); g.fill(); g.restore();
+  face(f > 0 ? to : from, true);
+  face(f >= 1 ? to : from, false);
+  if (f > 0 && f < 0.5) face(from, true, 1 - 2 * f);
+  if (f >= 0.5 && f < 1) face(to, false, 2 * f - 1);
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x - w / 2, y - 2, w, 4);
+}
+function sDate(g, lt, s) {
+  const gy = 1240;
+  const lawn = g.createLinearGradient(0, gy - 10, 0, 1560);
+  lawn.addColorStop(0, 'rgba(120,180,130,0.24)'); lawn.addColorStop(1, 'rgba(120,180,130,0)');
+  g.fillStyle = lawn; g.beginPath(); g.moveTo(0, gy + 4); g.quadraticCurveTo(540, gy - 22, W, gy + 4); g.lineTo(W, 1560); g.lineTo(0, 1560); g.closePath(); g.fill();
+  const bk = easeOut(seg(lt, 0, 0.6));
+  g.save(); g.globalAlpha = bk; g.translate(0, 40 * (1 - bk));
+  drawCollege(g, 540, gy, 0.8, s.t0 + lt);
+  drawBike(g, 845, gy - 2, 0.9);
+  g.restore();
+  const tu = s.Wf('university'), pk = back(seg(lt, tu - 0.05, tu + 0.3));
+  if (pk > 0) {
+    g.save(); g.translate(540, 690); g.scale(pk, pk);
+    g.font = font(700, 40, 'Space Grotesk'); g.letterSpacing = '6px'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    const label = 'UNIVERSITY OF CAMBRIDGE', tw = g.measureText(label).width, x0 = -(tw + 56) / 2;
+    drawPin(g, x0 + 18, -4, 1, C.red);
+    g.fillStyle = C.cyan; g.fillText(label, x0 + 56, 2);
+    g.letterSpacing = '0px'; g.restore();
+  }
+  const ty = s.Wf('1991'), fk = easeOut(seg(lt, 0.1, 0.5));
+  [...'1991'].forEach((d, i) => {
+    if (fk <= 0) return;
+    g.save(); g.globalAlpha = fk; g.translate(0, 30 * (1 - fk));
+    drawFlap(g, 306 + i * 156, 520, 140, 190, '', d, seg(lt, ty - 0.12 + i * 0.09, ty + 0.12 + i * 0.09));
+    g.restore();
+  });
+}
+
+// 3. Computer scientists kept walking to the coffee pot, only to find it empty.
+// The walking mug stands in for the thirsty scientists. step: walking phase; mood: 0 hopeful, 1 sad.
+function drawMug(g, x, y, s, step, mood, dir = 1) {
+  g.save(); g.translate(x, y); g.scale(s * dir, s);
+  const sw = Math.sin(step * Math.PI) * 15, bob = Math.abs(Math.sin(step * Math.PI)) * 9;
+  g.strokeStyle = '#d9d2c3'; g.lineWidth = 11; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(-18, -28); g.lineTo(-18 + sw, 0); g.moveTo(18, -28); g.lineTo(18 - sw, 0); g.stroke();
+  g.translate(0, -bob - 24); g.rotate(-0.12 * mood);
+  g.strokeStyle = '#f3ede1'; g.lineWidth = 13; g.beginPath(); g.arc(48, -56, 24, -1.25, 1.25); g.stroke();
+  g.fillStyle = '#f3ede1'; rrect(g, -48, -112, 96, 108, [10, 10, 24, 24]); g.fill();
+  g.fillStyle = C.cyan; g.fillRect(-48, -92, 96, 13);
+  g.fillStyle = 'rgba(0,0,0,0.1)'; rrect(g, 18, -112, 30, 108, [0, 10, 24, 0]); g.fill();
+  g.fillStyle = C.ink;
+  for (const ex of [-16, 14]) { g.beginPath(); g.ellipse(ex, -56 + 3 * mood, 6, 9 - 4 * mood, 0, 0, TAU); g.fill(); }
+  g.strokeStyle = C.ink; g.lineWidth = 4.5; g.beginPath();
+  const my = -34, c = lerp(8, -7, mood); g.moveTo(-12, my); g.quadraticCurveTo(0, my + c, 12, my); g.stroke();
+  g.restore();
+}
+function tripPlan(s) {
+  const end = s.Wf('empty') - 0.12, start = Math.max(0.45, s.Wf('kept') - 0.1);
+  const t3 = end - 0.75;
+  return { start, cyc: (t3 - start) / 2, t3, end };
+}
+function mugAt(lt, p) {
+  const X0 = 320, X1 = 600;
+  if (lt < p.start) return { x: X0, dir: 1, step: 0, trip: 0, mood: 0 };
+  for (let k = 0; k < 2; k++) {
+    const a = p.start + k * p.cyc, w = p.cyc * 0.5, l = p.cyc * 0.17, r = p.cyc - w - l;
+    if (lt < a + w) return { x: lerp(X0, X1, ease((lt - a) / w)), dir: 1, step: (lt - a) * 7, trip: k + 1, mood: 0 };
+    if (lt < a + w + l) return { x: X1, dir: 1, step: 0, trip: k + 1, mood: 0.7 };
+    if (lt < a + p.cyc) return { x: lerp(X1, X0, ease((lt - a - w - l) / r)), dir: -1, step: (lt - a) * 8, trip: k + 1, mood: 0.6 };
+  }
+  if (lt < p.t3) return { x: X0, dir: 1, step: 0, trip: 2, mood: 0.4 };
+  if (lt < p.end) return { x: lerp(X0, X1, ease((lt - p.t3) / (p.end - p.t3))), dir: 1, step: (lt - p.t3) * 7, trip: 3, mood: 0 };
+  return { x: X1, dir: 1, step: 0, trip: 3, mood: clamp((lt - p.end - 0.15) / 0.35) };
+}
+const HALL = { x: 40, y: 500, w: 1000, h: 720, floor: 1110 };
+function drawHall(g, lt) {
+  const { x: X, y: Y, w: Wd, h: Ht, floor } = HALL;
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 40; g.shadowOffsetY = 16;
+  g.fillStyle = '#0b182c'; rrect(g, X - 16, Y - 16, Wd + 32, Ht + 32, 30); g.fill(); g.restore();
+  g.save(); rrect(g, X, Y, Wd, Ht, 18); g.clip();
+  const wall = g.createLinearGradient(0, Y, 0, floor); wall.addColorStop(0, '#2e3d5c'); wall.addColorStop(1, '#22304b');
+  g.fillStyle = wall; g.fillRect(X, Y, Wd, floor - Y);
+  for (const lx of [260, 540, 820]) {       // ceiling lamps
+    const lg = g.createRadialGradient(lx, Y + 20, 5, lx, Y + 20, 240);
+    lg.addColorStop(0, 'rgba(255,236,190,0.22)'); lg.addColorStop(1, 'rgba(255,236,190,0)');
+    g.fillStyle = lg; g.fillRect(lx - 240, Y, 480, 300);
+    g.fillStyle = '#d8d2c0'; rrect(g, lx - 50, Y, 100, 14, 6); g.fill();
+  }
+  g.fillStyle = '#1c2840'; g.fillRect(X, floor - 22, Wd, 22);
+  const fl = g.createLinearGradient(0, floor, 0, Y + Ht); fl.addColorStop(0, '#4a3b2c'); fl.addColorStop(1, '#2c2219');
+  g.fillStyle = fl; g.fillRect(X, floor, Wd, Y + Ht - floor);
+  g.strokeStyle = 'rgba(0,0,0,0.25)'; g.lineWidth = 3;
+  for (let i = 0; i < 9; i++) { const xx = X + 60 + i * 120; g.beginPath(); g.moveTo(xx, floor); g.lineTo(xx - 40, Y + Ht); g.stroke(); }
+  // the Trojan Room door
+  g.fillStyle = '#1a2335'; rrect(g, 452, 780, 136, floor - 780, [10, 10, 0, 0]); g.fill();
+  g.fillStyle = '#3b4a68'; rrect(g, 464, 792, 112, floor - 792, [6, 6, 0, 0]); g.fill();
+  g.fillStyle = C.gold1; g.beginPath(); g.arc(560, 960, 7, 0, TAU); g.fill();
+  g.fillStyle = '#e8e1cf'; rrect(g, 438, 730, 164, 36, 6); g.fill();
+  g.fillStyle = C.ink; g.font = font(700, 20, 'Space Grotesk'); g.letterSpacing = '3px';
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('TROJAN ROOM', 521, 749); g.letterSpacing = '0px';
+  // a desk with a computer, far from the coffee
+  g.fillStyle = '#5a4230'; g.fillRect(70, 930, 300, 20);
+  g.fillStyle = '#46331f'; g.fillRect(86, 950, 16, floor - 950); g.fillRect(338, 950, 16, floor - 950);
+  drawMonitor(g, 220, 846, 132, 100, (g2, x, y, w, h) => {
+    g2.fillStyle = '#0d1a12'; g2.fillRect(x, y, w, h);
+    g2.fillStyle = 'rgba(125,255,154,0.8)';
+    for (let k = 0; k < 5; k++) g2.fillRect(x + 12, y + 14 + k * 16, 30 + 70 * hash(k + 3), 7);
+  }, { bezel: 18, led: 1 });
+  // the coffee counter
+  g.fillStyle = '#3a2e24'; g.fillRect(680, 940, 340, floor - 940);
+  g.fillStyle = '#6b5240'; g.fillRect(668, 926, 364, 20);
+  g.strokeStyle = 'rgba(0,0,0,0.3)'; g.lineWidth = 4; g.strokeRect(712, 978, 132, 110); g.strokeRect(864, 978, 132, 110);
+  g.restore();
+}
+function sProblem(g, lt, s) {
+  const p = tripPlan(s), m = mugAt(lt, p);
+  drawHall(g, lt);
+  g.save(); rrect(g, HALL.x, HALL.y, HALL.w, HALL.h, 18); g.clip();
+  drawMachine(g, 850, 926, 0.62, 0, { lt });
+  const jy = 926 - 38 * 0.62 - 0.95 * 0.62 * 92;
+  for (let k = 0; k < 2; k++) {                 // an empty pot at the end of every trip
+    const arr = p.start + k * p.cyc + p.cyc * 0.5;
+    drawCross(g, 850, jy, 46, seg(lt, arr - 0.02, arr + 0.08) * (1 - seg(lt, arr + 0.3, arr + 0.45)));
+  }
+  drawMug(g, m.x, HALL.floor + 4, 0.92, m.step, m.mood, m.dir);
+  g.restore();
+  if (m.trip > 0) {
+    const tStart = m.trip === 3 ? p.t3 : p.start + (m.trip - 1) * p.cyc;
+    const pk = 0.85 + 0.15 * back(seg(lt, tStart, tStart + 0.2));
+    drawPill(g, 540, 420, `TRIP #${m.trip}`, pk * easeOut(seg(lt, p.start, p.start + 0.2)));
+  }
+  drawStamp(g, 850, jy + 6, 'EMPTY', seg(lt, s.Wf('empty') - 0.02, s.Wf('empty') + 0.2));
+}
+
+// 4. So they pointed a camera at it, and put a live picture of the pot on their screens.
+// A boxy video camera on a wall arm; a is its aim (0 = right).
+function drawCamera(g, x, y, s, a, rec, lt) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = '#3a414e'; rrect(g, -120, -16, 120, 32, 10); g.fill();
+  g.fillStyle = '#272d37'; rrect(g, -134, -46, 26, 92, 8); g.fill();
+  g.rotate(a);
+  const bg = g.createLinearGradient(0, -60, 0, 60); bg.addColorStop(0, '#525b6c'); bg.addColorStop(1, '#2c323d');
+  g.fillStyle = bg; rrect(g, -44, -58, 172, 116, 18); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.08)'; rrect(g, -34, -50, 152, 18, 9); g.fill();
+  g.fillStyle = '#1b1f27'; rrect(g, 122, -44, 60, 88, 12); g.fill();
+  g.fillStyle = '#0b0e13'; g.beginPath(); g.ellipse(186, 0, 15, 42, 0, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(120,200,255,0.5)'; g.beginPath(); g.ellipse(189, -10, 6, 15, 0, 0, TAU); g.fill();
+  g.fillStyle = '#1b1f27'; g.beginPath(); g.arc(0, 0, 26, 0, TAU); g.fill();
+  if (rec > 0) {
+    const on = Math.sin(lt * 6) > -0.4 ? 1 : 0.35;
+    const rg = g.createRadialGradient(-14, -36, 0, -14, -36, 30);
+    rg.addColorStop(0, `rgba(255,70,70,${0.6 * rec * on})`); rg.addColorStop(1, 'rgba(255,70,70,0)');
+    g.fillStyle = rg; g.fillRect(-44, -66, 60, 60);
+  }
+  g.fillStyle = rec > 0 ? `rgba(255,${lerp(90, 70, rec)},${lerp(90, 70, rec)},${0.4 + 0.6 * rec})` : '#5a2a2a';
+  g.beginPath(); g.arc(-14, -36, 8, 0, TAU); g.fill();
+  g.restore();
+}
+const CAM = { x: 228, y: 540, s: 0.82 }, SHELF = { x0: 590, x1: 1000, y: 790 }, JUG_C = [790, 790 - 38 * 0.72 - 0.95 * 0.72 * 92];
+const SCREENS = [200, 540, 880].map(x => ({ x, y: 1082 })), BUS = 952;
+function camPlan(s) {
+  const tP = s.Wf('pointed'), tA = s.Wf('it'), tL = s.Wf('live');
+  return { tIn: tP - 0.15, tAim0: s.Wf('camera') - 0.1, tAim1: tA + 0.15, tLive: tL - 0.1, tScr: s.Wf('screens') };
+}
+function sCamera(g, lt, s) {
+  const p = camPlan(s), level = lerp(0.15, 0.85, ease(seg(lt, 0.3, s.L)));
+  renderFeed(level, s.t0 + lt);
+  // the shelf with the coffee machine
+  g.fillStyle = '#5a4434'; g.fillRect(SHELF.x0, SHELF.y, SHELF.x1 - SHELF.x0, 18);
+  g.fillStyle = '#3e2f24';
+  for (const bx of [SHELF.x0 + 50, SHELF.x1 - 70]) { g.beginPath(); g.moveTo(bx, SHELF.y + 18); g.lineTo(bx + 22, SHELF.y + 18); g.lineTo(bx + 22, SHELF.y + 60); g.closePath(); g.fill(); }
+  drawMachine(g, JUG_C[0], SHELF.y, 0.72, level, { lt: s.t0 + lt });
+  // the cable from the camera to every screen
+  const cable = [[CAM.x - 104, CAM.y + 20], [CAM.x - 104, BUS], [SCREENS[0].x, BUS]];
+  const ck = ease(seg(lt, p.tAim1, p.tLive + 0.3));
+  if (ck > 0) {
+    g.save(); g.strokeStyle = '#141c2a'; g.lineWidth = 10; g.lineCap = 'round'; g.lineJoin = 'round';
+    partialLine(g, cable, ck);
+    if (ck >= 1) { g.beginPath(); g.moveTo(SCREENS[0].x, BUS); g.lineTo(SCREENS[2].x, BUS); g.stroke(); }
+    g.restore();
+  }
+  // aim
+  const inK = easeOut(seg(lt, p.tIn, p.tIn + 0.4));
+  const aim = Math.atan2(JUG_C[1] - CAM.y, JUG_C[0] - CAM.x), a = lerp(-0.75, aim, ease(seg(lt, p.tAim0, p.tAim1)));
+  const rec = seg(lt, p.tAim1, p.tAim1 + 0.2);
+  if (rec > 0) {                                  // what the lens sees
+    const lx = CAM.x + CAM.s * 186 * Math.cos(a), ly = CAM.y + CAM.s * 186 * Math.sin(a);
+    const nx = -Math.sin(aim), ny = Math.cos(aim), spread = 150;
+    const cg = g.createLinearGradient(lx, ly, JUG_C[0], JUG_C[1]);
+    cg.addColorStop(0, `rgba(255,240,190,${0.3 * rec})`); cg.addColorStop(1, `rgba(255,240,190,${0.05 * rec})`);
+    g.fillStyle = cg; g.beginPath(); g.moveTo(lx, ly);
+    g.lineTo(JUG_C[0] + nx * spread, JUG_C[1] + ny * spread); g.lineTo(JUG_C[0] - nx * spread, JUG_C[1] - ny * spread); g.closePath(); g.fill();
+  }
+  if (inK > 0) { g.save(); g.translate(-260 * (1 - inK), 0); drawCamera(g, CAM.x, CAM.y, CAM.s, a, rec, lt); g.restore(); }
+  // data running down the cable
+  if (ck >= 1) {
+    for (let k = 0; k < 7; k++) {
+      const u = ((lt - p.tLive) * 0.9 + k / 7) % 1;
+      if (lt < p.tLive + k * 0.1) continue;
+      const L1 = BUS - CAM.y - 20, L2 = SCREENS[2].x - (CAM.x - 104), d = u * (L1 + L2);
+      const x = d < L1 ? CAM.x - 104 : CAM.x - 104 + d - L1, y = d < L1 ? CAM.y + 20 + d : BUS;
+      g.fillStyle = C.cyan; g.shadowColor = 'rgba(98,214,232,0.9)'; g.shadowBlur = 14;
+      g.beginPath(); g.arc(x, y, 7, 0, TAU); g.fill(); g.shadowBlur = 0;
+    }
+  }
+  // three screens in the lab light up with the pot
+  SCREENS.forEach((sc, i) => {
+    const sk = easeOut(seg(lt, p.tLive - 0.5 + i * 0.12, p.tLive - 0.2 + i * 0.12));
+    if (sk <= 0) return;
+    const on = seg(lt, p.tLive + i * 0.22, p.tLive + 0.45 + i * 0.22);
+    g.save(); g.globalAlpha = sk; g.translate(0, 40 * (1 - sk));
+    drawMonitor(g, sc.x, sc.y, 230, 172, crtOn(feedPic(lt), on), { bezel: 26, led: on > 0 ? 1 : 0 });
+    g.restore();
+  });
+  drawPill(g, 540, 894, '128 × 128 PIXELS · BLACK & WHITE', back(seg(lt, p.tScr - 0.1, p.tScr + 0.2)), C.cyan);
+}
+
+// 5. In 1993, it went on the web, and people around the world tuned in, just to watch a coffee pot.
+const DOTS = (() => { const r = rng(33), out = []; for (let i = 0; i < 90; i++) out.push([r() * TAU, Math.asin(r() * 1.7 - 0.85), r()]); return out; })();
+function drawGlobe(g, cx, cy, R, rot, a, dk) {
+  g.save(); g.globalAlpha *= a;
+  const hg = g.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.25);
+  hg.addColorStop(0, 'rgba(98,214,232,0.1)'); hg.addColorStop(1, 'rgba(98,214,232,0)');
+  g.fillStyle = hg; g.fillRect(cx - R * 1.3, cy - R * 1.3, R * 2.6, R * 2.6);
+  g.strokeStyle = 'rgba(98,214,232,0.4)'; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, R, 0, TAU); g.stroke();
+  g.strokeStyle = 'rgba(98,214,232,0.16)'; g.lineWidth = 2;
+  for (const lat of [-60, -30, 0, 30, 60]) {
+    const la = lat * Math.PI / 180;
+    g.beginPath(); g.ellipse(cx, cy - R * Math.sin(la), R * Math.cos(la), R * Math.cos(la) * 0.16, 0, 0, TAU); g.stroke();
+  }
+  for (let m = 0; m < 6; m++) {
+    g.beginPath(); g.ellipse(cx, cy, Math.abs(R * Math.sin(rot + m * Math.PI / 6)), R, 0, 0, TAU); g.stroke();
+  }
+  for (const [lon, lat, d] of DOTS) {
+    const k = clamp((dk - d * 0.85) * 6), z = Math.cos(lat) * Math.cos(lon + rot);
+    if (k <= 0 || z < 0.05) continue;
+    const x = cx + R * Math.cos(lat) * Math.sin(lon + rot), y = cy - R * Math.sin(lat);
+    g.fillStyle = `rgba(255,207,107,${0.22 * k * z})`; g.beginPath(); g.arc(x, y, 15, 0, TAU); g.fill();
+    g.fillStyle = `rgba(255,207,107,${0.95 * k * z})`; g.beginPath(); g.arc(x, y, 4 + 3 * z, 0, TAU); g.fill();
+  }
+  g.restore();
+}
+function globeDot(i, cx, cy, R, rot) {
+  const [lon, lat, d] = DOTS[i], z = Math.cos(lat) * Math.cos(lon + rot);
+  return { x: cx + R * Math.cos(lat) * Math.sin(lon + rot), y: cy - R * Math.sin(lat), z, d };
+}
+// a plain early web browser window
+function drawBrowser(g, x, y, w, h, k, pic) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 50; g.shadowOffsetY = 20;
+  g.fillStyle = '#c6cad1'; rrect(g, -w / 2, -h / 2, w, h, 14); g.fill(); g.restore();
+  g.fillStyle = '#28386e'; rrect(g, -w / 2 + 8, -h / 2 + 8, w - 16, 48, 8); g.fill();
+  g.fillStyle = '#ffffff'; g.font = font(700, 26, 'Space Grotesk'); g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText('The Trojan Room Coffee Pot', -w / 2 + 26, -h / 2 + 33);
+  for (let i = 0; i < 3; i++) { g.fillStyle = '#c6cad1'; rrect(g, w / 2 - 44 - i * 34, -h / 2 + 20, 24, 24, 4); g.fill(); }
+  g.fillStyle = '#ffffff'; rrect(g, -w / 2 + 16, -h / 2 + 68, w - 32, 42, 6); g.fill();
+  g.fillStyle = '#2a2f3a'; g.font = font(400, 31, 'VT323'); g.fillText('www.cl.cam.ac.uk/coffee/coffee.html', -w / 2 + 28, -h / 2 + 90);
+  const px = -w / 2 + 16, py = -h / 2 + 122, pw = w - 32, ph = h - 138;
+  g.save(); g.beginPath(); g.rect(px, py, pw, ph); g.clip();
+  pic(g, px, py, pw, ph);
+  g.restore();
+  g.restore();
+}
+function sWeb(g, lt, s) {
+  renderFeed(0.6, s.t0 + lt);
+  const GX = 540, GY = 880, R = 390, rot = lt * 0.35;
+  const tY = s.Wf('1993'), tWeb = s.Wf('web'), tPeople = s.Wf('people'), tTuned = s.Wf('tuned'), tWatch = s.Wf('watch'), tPot = s.Wf('pot');
+  const dk = lerp(0, 1.05, ease(seg(lt, tPeople - 0.2, tTuned + 0.5)));
+  drawGlobe(g, GX, GY, R, rot, easeOut(seg(lt, 0, 0.6)), dk);
+  drawYear(g, '1993', back(seg(lt, tY - 0.1, tY + 0.25)) * (1 - 0.15 * seg(lt, tWeb, tWeb + 0.4)), 420);
+  // people tuning in: packets fly from lit dots toward the coffee pot
+  const BW = 640, BH = 520;
+  if (dk > 0.05) {
+    for (let i = 0; i < DOTS.length; i += 3) {
+      const d = globeDot(i, GX, GY, R, rot);
+      if (d.z < 0.15 || dk - d.d * 0.85 < 0.2) continue;
+      const u = ((lt * 0.8 + hash(i) ) % 1);
+      const tx = GX + (hash(i + 5) - 0.5) * 140, ty = GY + (hash(i + 9) - 0.5) * 100;
+      const mx = (d.x + tx) / 2 + (d.y - ty) * 0.25, my = (d.y + ty) / 2 - (d.x - tx) * 0.25;
+      const v = 1 - u, x = v * v * d.x + 2 * v * u * mx + u * u * tx, y = v * v * d.y + 2 * v * u * my + u * u * ty;
+      g.strokeStyle = `rgba(255,207,107,${0.18 * d.z})`; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(d.x, d.y); g.quadraticCurveTo(mx, my, tx, ty); g.stroke();
+      g.fillStyle = `rgba(255,220,140,${0.9 * d.z * Math.sin(Math.PI * u)})`; g.beginPath(); g.arc(x, y, 6, 0, TAU); g.fill();
+    }
+  }
+  const bk = back(seg(lt, tWeb - 0.15, tWeb + 0.25)) * (1 + 0.04 * Math.sin(Math.PI * seg(lt, tWatch - 0.05, tWatch + 0.35)));
+  drawBrowser(g, GX, GY + 10, BW, BH, bk, (g2, x, y, w, h) => {
+    g2.fillStyle = '#ededed'; g2.fillRect(x, y, w, h);
+    const side = h - 36, fx = x + 24, fy = y + 18;
+    g2.imageSmoothingEnabled = false; g2.drawImage(FEED, fx, fy, side, side); g2.imageSmoothingEnabled = true;
+    drawLive(g2, fx + 12, fy + 12, side / 420, lt);
+    const tx = fx + side + 24;
+    g2.fillStyle = '#28386e'; g2.fillRect(tx, y + 26, 150, 22); g2.fillRect(tx, y + 60, 104, 22);
+    g2.fillStyle = '#b4b9c2';
+    for (let k = 0; k < 7; k++) g2.fillRect(tx, y + 118 + k * 28, 160 - 60 * hash(k + 2), 12);
+  });
+  const pk = seg(lt, tPot - 0.1, tPot + 0.3);
+  if (pk > 0 && bk > 0) {
+    const side = BH - 138 - 36, fx = GX - BW / 2 + 16 + 24, fy = GY + 10 - BH / 2 + 122 + 18;
+    const jx = fx + FEED_JUG.x / 128 * side, jy = fy + FEED_JUG.y / 128 * side, r = FEED_JUG.r / 128 * side * 1.3;
+    g.save(); g.strokeStyle = C.gold0; g.lineWidth = 7; g.lineCap = 'round'; g.shadowColor = 'rgba(248,220,147,0.7)'; g.shadowBlur = 16;
+    g.beginPath(); g.arc(jx, jy, r, -Math.PI / 2, -Math.PI / 2 + TAU * ease(pk)); g.stroke(); g.restore();
+  }
+}
+
+// 6. In 2001, the pot sold on eBay for nearly $5,000, and the camera was switched off for good.
+function soldPlan(s) {
+  const tPot = s.Wf('pot'), tSold = s.Wf('sold'), t5 = s.Wf('5000');
+  return { cardIn: tPot - 0.2, bid0: tSold, bid1: t5 + 0.25, stamp: t5 + 0.45, away: s.P(2) - 0.2, off: s.Wf('off') - 0.05 };
+}
+const money = v => Math.round(v).toLocaleString('en-US');
+function drawAuction(g, x, y, k, price, soldK, lt) {
+  if (k <= 0) return;
+  const w = 700, h = 660;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 50; g.shadowOffsetY = 20;
+  g.fillStyle = '#f7f3ea'; rrect(g, -w / 2, -h / 2, w, h, 30); g.fill(); g.restore();
+  g.save(); rrect(g, -w / 2, -h / 2, w, h, 30); g.clip();
+  g.fillStyle = '#28386e'; g.fillRect(-w / 2, -h / 2, w, 76);
+  g.fillStyle = '#ffffff'; g.font = font(700, 32, 'Space Grotesk'); g.letterSpacing = '6px'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('ONLINE AUCTION', 0, -h / 2 + 40); g.letterSpacing = '0px';
+  g.restore();
+  g.fillStyle = '#e4ddcf'; rrect(g, -w / 2 + 36, -h / 2 + 100, w - 72, 270, 20); g.fill();
+  const sp = g.createRadialGradient(0, -h / 2 + 260, 10, 0, -h / 2 + 260, 260);
+  sp.addColorStop(0, 'rgba(255,255,255,0.8)'); sp.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = sp; g.fillRect(-w / 2 + 36, -h / 2 + 100, w - 72, 270);
+  drawJug(g, -10, -h / 2 + 348, 1.12, 0);
+  g.fillStyle = C.ink; g.font = font(700, 38, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.fillText('Famous webcam coffee pot', 0, -h / 2 + 432);
+  g.fillStyle = 'rgba(30,42,64,0.6)'; g.font = font(700, 24, 'Space Grotesk'); g.letterSpacing = '4px';
+  g.fillText(soldK > 0 ? 'WINNING BID' : 'CURRENT BID', 0, -h / 2 + 488); g.letterSpacing = '0px';
+  g.fillStyle = gold(g, h / 2 - 150, h / 2 - 60); g.font = font(700, 104, 'Playfair Display');
+  g.fillText('£' + money(price), 0, h / 2 - 72);
+  if (soldK > 0) {
+    g.globalAlpha = easeOut(soldK); g.fillStyle = 'rgba(30,42,64,0.75)'; g.font = font(700, 30, 'Space Grotesk');
+    g.fillText('about $4,750', 0, h / 2 - 26); g.globalAlpha = 1;
+  }
+  g.restore();
+  drawStamp(g, x + 200 * k, y - 150 * k, 'SOLD!', soldK, 0.22, C.red, 72);
+}
+function sSold(g, lt, s) {
+  const p = soldPlan(s);
+  renderFeed(0.5, s.t0 + lt);
+  const tY = s.Wf('2001');
+  drawYear(g, '2001', back(seg(lt, tY - 0.1, tY + 0.25)), 420);
+  const away = ease(seg(lt, p.away, p.away + 0.4));
+  const cardK = back(seg(lt, p.cardIn, p.cardIn + 0.35)) * (1 - away);
+  // still live in 2001; the camera's last picture, then the screen goes dark
+  const mk = easeOut(seg(lt, 0.05, 0.5)), off = seg(lt, p.off, p.off + 0.8);
+  g.save(); g.globalAlpha = mk * lerp(1, 0.35, clamp(cardK)); g.translate(0, 50 * (1 - mk));
+  drawMonitor(g, MON.x, MON.y, MON.w, MON.h, (g2, x, y, w, h) => {
+    crtOff(feedPic(lt), off)(g2, x, y, w, h);
+    const tk = seg(lt, p.off + 0.85, p.off + 1.2);
+    if (tk > 0) {
+      g2.globalAlpha = tk; g2.fillStyle = 'rgba(232,244,255,0.85)'; g2.font = font(400, 58, 'VT323');
+      g2.textAlign = 'center'; g2.textBaseline = 'middle';
+      g2.fillText('LAST PICTURE:', x + w / 2, y + h / 2 - 32); g2.fillText('22 AUG 2001', x + w / 2, y + h / 2 + 30);
+      g2.globalAlpha = 1;
+    }
+  }, { led: off < 0.5 ? 1 : 0 });
+  g.restore();
+  const price = lerp(100, 3350, ease(seg(lt, p.bid0, p.bid1)));
+  g.save(); g.globalAlpha = 1 - away; g.translate(0, -160 * away);
+  drawAuction(g, 540, 900, cardK, Math.round(price / 50) * 50, seg(lt, p.stamp, p.stamp + 0.22), lt);
+  g.restore();
+}
+
+// 7. This is TechQissa. Stories behind the technology we use every day.
+const TRACES = [[[0, 45], [0, -148]], [[-80, 30], [-80, -60], [-158, -138]], [[80, 30], [80, -60], [158, -138]]];
+const NODES = [[0, -176, 25], [-178, -158, 23], [178, -158, 23]];
+function drawMarkAnim(g, cx, cy, s, pb, pt, pn, lt) {
+  g.save(); g.translate(cx, cy); g.scale(s, s);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  const page = (side, dy, grow) => {
+    g.beginPath();
+    g.moveTo(0, 40 + dy);
+    g.quadraticCurveTo(-100 * side, -5 + dy, -(215 + grow) * side, 20 + dy);
+    g.lineTo(-(215 + grow) * side, 165 + dy + grow);
+    g.quadraticCurveTo(-100 * side, 140 + dy + grow, 0, 190 + dy + grow);
+    g.closePath();
+  };
+  if (pb > 0) {
+    g.save(); g.globalAlpha *= clamp(pb);
+    g.translate(0, 110); g.scale(0.8 + 0.2 * pb, 0.8 + 0.2 * pb); g.translate(0, -110);
+    for (const side of [1, -1]) { page(side, 16, 8); g.fillStyle = '#9a6a24'; g.fill(); }
+    const pg = gold(g, -10, 200);
+    for (const side of [1, -1]) {
+      page(side, 0, 0); g.fillStyle = pg; g.fill();
+      g.strokeStyle = 'rgba(10,20,36,0.3)'; g.lineWidth = 7;
+      for (let k = 0; k < 3; k++) {
+        g.beginPath(); g.moveTo(-30 * side, 70 + 30 * k);
+        g.quadraticCurveTo(-105 * side, 36 + 30 * k, -188 * side, 56 + 30 * k); g.stroke();
+      }
+    }
+    g.strokeStyle = 'rgba(90,60,20,0.6)'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(0, 42); g.lineTo(0, 188); g.stroke();
+    g.restore();
+  }
+  if (pt > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 13;
+    TRACES.forEach(tr => partialLine(g, tr, pt));
+    g.restore();
+  }
+  if (pn > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 10;
+    for (const [x, y, r] of NODES) { g.beginPath(); g.arc(x, y, r * pn, 0, TAU); g.fillStyle = C.navy; g.fill(); g.stroke(); }
+    g.restore();
+    for (const [x, y] of NODES) { g.beginPath(); g.arc(x, y, 8 * pn, 0, TAU); g.fillStyle = C.cyan; g.fill(); }
+    sparkle(g, -100, -222, 22 * pn * (0.8 + 0.2 * Math.sin(lt * 3)), C.gold0);
+    sparkle(g, 112, -250, 15 * pn * (0.8 + 0.2 * Math.sin(lt * 3 + 2)), C.gold0);
+  }
+  g.restore();
+}
+function sOutro(g, lt, s) {
+  const gl = easeOut(seg(lt, 0, 1));
+  const hg = g.createRadialGradient(540, 690, 40, 540, 690, 600);
+  hg.addColorStop(0, `rgba(98,214,232,${0.13 * gl})`); hg.addColorStop(1, 'rgba(98,214,232,0)');
+  g.fillStyle = hg; g.fillRect(0, 0, W, H);
+  drawMarkAnim(g, 540, 690, 1.1, easeOut(seg(lt, 0, 0.5)), ease(seg(lt, 0.35, 1.0)), back(seg(lt, 0.9, 1.25)), lt);
+  const tq = s.Wf('techqissa'), kw = easeOut(seg(lt, tq - 0.25, tq + 0.35));
+  if (kw > 0) {
+    g.save(); g.globalAlpha = kw; g.translate(0, 30 * (1 - kw));
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    g.font = font(700, 132, 'Space Grotesk'); const tw = g.measureText('Tech').width;
+    g.font = font(700, 136, 'Playfair Display'); const qw = g.measureText('Qissa').width;
+    const x0 = 540 - (tw + 8 + qw) / 2, base = 1150;
+    g.font = font(700, 132, 'Space Grotesk');
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.45)'; g.shadowBlur = 26; g.fillStyle = C.cyan; g.fillText('Tech', x0, base); g.restore();
+    g.font = font(700, 136, 'Playfair Display'); g.fillStyle = gold(g, base - 105, base + 15);
+    g.fillText('Qissa', x0 + tw + 8, base);
+    g.strokeStyle = 'rgba(212,168,79,0.7)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(540 - 120 * kw, base + 38); g.lineTo(540 + 120 * kw, base + 38); g.stroke();
+    g.restore();
+  }
+  const words = s.line.phrases[1].idx.map(i => s.line.words[i]);
+  g.save(); g.font = font(500, 48, 'Space Grotesk'); g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width;
+  [words.slice(0, 4), words.slice(4)].forEach((row, ri) => {
+    const txt = row.map(w => w.w.replace(/\.$/, '')), widths = txt.map(t => g.measureText(t).width);
+    let x = 540 - (widths.reduce((a, b) => a + b, 0) + sp * (row.length - 1)) / 2;
+    row.forEach((w, i) => {
+      const a = easeOut(seg(lt, w.t0 - s.t0 - 0.05, w.t0 - s.t0 + 0.25));
+      g.globalAlpha = a; g.fillStyle = 'rgba(244,233,208,0.92)';
+      g.fillText(txt[i], x, 1258 + ri * 66 + 12 * (1 - a));
+      x += widths[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// split: how many words each caption chunk holds, so names and phrases stay together
+const CFG = {
+  hook: { draw: sHook, cap: true, split: [3, 4, 4] },
+  date: { draw: sDate, cap: false, tr: 'fade' },                  // the flaps and the label say it
+  problem: { draw: sProblem, cap: true, tr: 'fade', split: [2, 2, 4, 5] },
+  camera: { draw: sCamera, cap: true, tr: 'fade', split: [3, 4, 2, 3, 3, 3] },
+  web: { draw: sWeb, cap: true, tr: 'flash', flash: '190,240,255', split: [2, 3, 2, 2, 3, 2, 3, 3] },
+  sold: { draw: sSold, cap: true, tr: 'fade', split: [2, 3, 2, 3, 3, 3, 2] },
+  outro: { draw: sOutro, cap: false, tr: 'fade' },
+};
+SCN.forEach(s => { s.cfg = CFG[s.id]; });
+
+// ---------- captions ----------
+const SMALL = new Set(['a', 'an', 'the', 'of', 'on', 'in', 'is', 'with', 'and', 'to', 'into', 'this', 'every', 'for']);
+function buildChunks(s) {
+  const words = s.line.words;
+  let out = [];
+  if (s.cfg.split) {
+    let i = 0;
+    for (const n of s.cfg.split) { out.push(words.slice(i, i + n).map((_, k) => i + k)); i += n; }
+    if (i !== words.length) throw new Error('caption split does not cover ' + s.id);
+  } else {
+    s.line.phrases.forEach(ph => {
+      let cur = [];
+      ph.idx.forEach(i => {
+        const len = cur.reduce((a, j) => a + words[j].w.length + 1, 0) + words[i].w.length;
+        if (cur.length && (cur.length >= 3 || len > 17)) {
+          const moved = [];
+          while (cur.length > 1 && SMALL.has(norm(words[cur[cur.length - 1]].w))) moved.unshift(cur.pop());
+          out.push(cur); cur = moved;
+        }
+        cur.push(i);
+      });
+      if (cur.length) out.push(cur);
+    });
+  }
+  return out.map(idx => ({ idx, t0: words[idx[0]].t0 - 0.06 })).map((c, n, arr) => {
+    const last = words[c.idx[c.idx.length - 1]];
+    c.t1 = n < arr.length - 1 ? Math.min(arr[n + 1].t0, last.t1 + 0.6) : last.t1 + 0.45;
+    c.gap = n === arr.length - 1 || arr[n + 1].t0 > c.t1 + 1e-6;
+    return c;
+  });
+}
+SCN.forEach(s => { s.chunks = s.cfg.cap ? buildChunks(s) : []; });
+function drawCaptions(g, t) {
+  for (const s of SCN) for (const c of s.chunks) if (t >= c.t0 && t < c.t1) drawChunk(g, s, c, t);
+}
+function drawChunk(g, s, c, t) {
+  const words = c.idx.map(i => s.line.words[i]);
+  g.save();
+  g.font = font(700, 74, 'Space Grotesk'); g.textBaseline = 'middle'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width, ws = words.map(w => g.measureText(w.w).width);
+  const total = ws.reduce((a, b) => a + b, 0) + sp * (words.length - 1);
+  let lines = [words.map((w, i) => i)];
+  if (total > 860 && words.length > 1) {
+    let best = 1, diff = Infinity;
+    for (let k = 1; k < words.length; k++) {
+      const a = ws.slice(0, k).reduce((x, y) => x + y, 0), b = total - a - sp;
+      if (Math.abs(a - b) < diff) { diff = Math.abs(a - b); best = k; }
+    }
+    lines = [lines[0].slice(0, best), lines[0].slice(best)];
+  }
+  const pop = 0.9 + 0.1 * back(seg(t, c.t0, c.t0 + 0.18));
+  g.globalAlpha = easeOut(seg(t, c.t0, c.t0 + 0.1)) * (c.gap ? 1 - seg(t, c.t1 - 0.08, c.t1) : 1);
+  g.translate(540, 1330); g.scale(pop, pop);
+  lines.forEach((ln, li) => {
+    const lw = ln.reduce((a, i) => a + ws[i], 0) + sp * (ln.length - 1);
+    let x = -lw / 2;
+    const y = (li - (lines.length - 1) / 2) * 90;
+    ln.forEach(i => {
+      const w = words[i], next = i < words.length - 1 ? words[i + 1].t0 : w.t1 + 0.3;
+      g.lineJoin = 'round'; g.lineWidth = 14; g.strokeStyle = 'rgba(4,9,18,0.92)';
+      g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 16; g.strokeText(w.w, x, y);
+      g.shadowBlur = 0;
+      g.fillStyle = t >= w.t0 && t < next ? C.gold0 : '#ffffff'; g.fillText(w.w, x, y);
+      x += ws[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// ---------- title: big over the first scene, then a header ----------
+function drawTitle(g, t) {
+  const k = ease(seg(t, S.date.t0 - 0.35, S.date.t0 + 0.5)), out = 1 - seg(t, S.outro.t0 - 0.2, S.outro.t0 + 0.3);
+  if (out <= 0) return;
+  const sc = lerp(1, 0.4, k);
+  g.save(); g.globalAlpha = out; g.translate(540, lerp(470, 226, k)); g.scale(sc, sc);
+  if (k > 0) {           // a dark badge that grows in as the title settles into the header
+    g.save(); g.globalAlpha = out * k;
+    g.fillStyle = 'rgba(7,14,28,0.9)'; rrect(g, -525, -205, 1050, 335, 75); g.fill();
+    g.strokeStyle = 'rgba(248,220,147,0.32)'; g.lineWidth = 5; g.stroke();
+    g.restore();
+  }
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.font = font(700, 50, 'Space Grotesk'); g.letterSpacing = '16px';
+  g.fillStyle = C.cyan; g.fillText('THE FIRST', 8, -112);
+  g.letterSpacing = '0px';
+  let size = 150; g.font = font(700, size, 'Playfair Display');
+  while (g.measureText('Webcam').width > 940 && size > 60) { size -= 4; g.font = font(700, size, 'Playfair Display'); }
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 24; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -80, 30); g.fillText('Webcam', 0, 40);
+  g.restore();
+}
+
+// ---------- compositing ----------
+const LA = newLayer(), LB = newLayer(), XF = 0.4;
+function renderScene(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(BG, 0, 0);
+  drawDust(ctx, t);
+  const active = [];
+  SCN.forEach((s, i) => {
+    const fin = i > 0 && s.cfg.tr === 'fade' ? XF / 2 : 0;
+    const fout = i < SCN.length - 1 && SCN[i + 1].cfg.tr === 'fade' ? XF / 2 : 0;
+    if (t < s.t0 - fin || t >= s.t1 + fout) return;
+    let a = 1;
+    if (fin && t < s.t0 + fin) a = Math.min(a, ease((t - s.t0 + fin) / (2 * fin)));
+    if (fout && t > s.t1 - fout) a = Math.min(a, 1 - ease((t - s.t1 + fout) / (2 * fout)));
+    active.push([s, a]);
+  });
+  active.forEach(([s, a], n) => {
+    const L = n === 0 ? LA : LB, g = L.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, W, H);
+    g.save(); s.cfg.draw(g, t - s.t0, s); g.restore();
+    ctx.globalAlpha = a; ctx.drawImage(L, 0, 0); ctx.globalAlpha = 1;
+  });
+  drawTitle(ctx, t);
+  ctx.drawImage(VIG, 0, 0);
+  drawCaptions(ctx, t);
+  for (const s of SCN) {
+    if (s.cfg.tr === 'flash' && t >= s.t0 && t < s.t0 + 0.4) {
+      ctx.fillStyle = `rgba(${s.cfg.flash || '255,246,225'},${0.8 * (1 - seg(t, s.t0, s.t0 + 0.4))})`; ctx.fillRect(0, 0, W, H);
+    }
+  }
+  const end = seg(t, DURATION - 0.7, DURATION);
+  if (end > 0) { ctx.globalAlpha = end; ctx.drawImage(BG, 0, 0); ctx.globalAlpha = 1; }
+}
+
+// ---------- sound cues (audio/mix.py turns these into the soundtrack) ----------
+function sfxEvents() {
+  const ev = [];
+  const at = (s, lt, k, extra) => ev.push(Object.assign({ t: +(s.t0 + lt).toFixed(3), k }, extra || {}));
+  const Hk = S.hook, D = S.date, Pb = S.problem, Cm = S.camera, Wb = S.web, Sd = S.sold, O = S.outro;
+  at(Hk, 0.05, 'static', { d: +(Hk.Wf('watching') + 0.3).toFixed(3) });
+  at(Hk, Hk.Wf('webcam') - 0.05, 'blip', { v: 3 });
+  at(Hk, Hk.Wf('watching') - 0.12, 'tune');
+  at(Hk, Hk.Wf('coffee') - 0.05, 'pop');
+  at(Hk, D.t0 - Hk.t0 - 0.45, 'whoosh', { d: 0.8 });
+  at(D, 0.15, 'bell');
+  at(D, D.Wf('university') - 0.08, 'pop', { v: 1 });
+  [0, 1, 2, 3].forEach(i => at(D, D.Wf('1991') - 0.12 + i * 0.09, 'flap', { v: i }));
+  const p = tripPlan(Pb);
+  const walk = (a, b, rate, v0) => { for (let lt = a + 0.5 / rate, k = 0; lt < b - 0.02; lt += 1 / rate, k++) at(Pb, lt, 'step', { v: v0 + (k % 2) }); };
+  for (let k = 0; k < 2; k++) {
+    const a = p.start + k * p.cyc, w = p.cyc * 0.5, l = p.cyc * 0.17;
+    walk(a, a + w, 7, 0); at(Pb, a + w, 'nope', { v: k }); walk(a + w + l, a + p.cyc, 8, 2);
+  }
+  walk(p.t3, p.end, 7, 0);
+  at(Pb, Pb.Wf('empty') - 0.02, 'stamp');
+  at(Pb, Pb.Wf('empty') + 0.3, 'womp');
+  const c = camPlan(Cm);
+  at(Cm, c.tIn, 'whoosh', { d: 0.45, v: 3 });
+  at(Cm, c.tAim0, 'servo', { d: +(c.tAim1 - c.tAim0).toFixed(3) });
+  at(Cm, c.tAim1, 'click');
+  [0, 1, 2].forEach(i => at(Cm, c.tLive + i * 0.22, 'crton', { v: i }));
+  for (let lt = c.tLive + 0.5, k = 0; lt < Cm.L - 0.3; lt += 0.3, k++) at(Cm, lt, 'blip', { v: k % 7 });
+  at(Cm, c.tScr - 0.1, 'pop', { v: 2 });
+  at(Wb, -0.55, 'swell', { d: 0.6 });
+  at(Wb, Wb.Wf('1993') - 0.08, 'pop', { v: 3 });
+  at(Wb, Wb.Wf('web') - 0.4, 'modem', { d: 1.0 });
+  for (let i = 0; i < 9; i++) at(Wb, Wb.Wf('people') + i * 0.2, 'ping', { v: i });
+  at(Wb, Wb.Wf('pot') - 0.05, 'ding');
+  const q = soldPlan(Sd);
+  at(Sd, Sd.Wf('2001') - 0.08, 'pop');
+  at(Sd, q.cardIn, 'whoosh', { d: 0.45, v: 4 });
+  for (let lt = q.bid0, k = 0; lt < q.bid1; lt += 0.16, k++) at(Sd, lt, 'bid', { v: k });
+  at(Sd, q.stamp, 'gavel');
+  at(Sd, q.away, 'whoosh', { d: 0.45, v: 5 });
+  at(Sd, q.off, 'crtoff');
+  at(O, 0.05, 'chime');
+  at(O, 1.0, 'shimmer', { v: 2 });
+  return ev.sort((a, b) => a.t - b.t);
+}
+function musicCues() {
+  const Pb = S.problem, Wb = S.web, Sd = S.sold;
+  return [[0, 'Cmaj7'], [S.date.t0, 'Am7'], [Pb.t0, 'Dm7'], [Pb.t0 + Pb.P(1), 'G7'], [S.camera.t0, 'Cmaj7'],
+    [Wb.t0, 'Fmaj7'], [Wb.t0 + Wb.P(2), 'G7'], [Sd.t0, 'Am7'], [Sd.t0 + Sd.P(2), 'Dm7'], [S.outro.t0, 'Cmaj7']]
+    .map(([t, chord]) => ({ t: +t.toFixed(3), chord }));
+}
+
+window.DURATION = DURATION;
+window.renderFrame = t => { renderScene(t); return cv.toDataURL('image/png'); };
+window.cues = () => ({ duration: DURATION, events: sfxEvents(), music: musicCues() });
+window.ready = (async () => {
+  await Promise.all([
+    document.fonts.load(font(500, 40, 'Space Grotesk'), 'Stories'),
+    document.fonts.load(font(700, 40, 'Space Grotesk'), 'THE FIRST'),
+    document.fonts.load(font(700, 40, 'Playfair Display'), 'Webcam 1993'),
+    document.fonts.load(font(400, 40, 'VT323'), 'NO SIGNAL'),
+  ]);
+  buildBackground();
+})();
+
+if (!RENDER) {        // live preview: loops silently; click to play from the start with sound
+  const audio = new Audio('audio/mix.wav');
+  audio.onerror = () => { if (!audio.src.endsWith('narration.wav')) audio.src = 'audio/narration.wav'; };
+  const start = performance.now();
+  cv.addEventListener('click', () => { if (audio.paused) { audio.currentTime = 0; audio.play(); } else audio.pause(); });
+  const loop = () => {
+    renderScene(audio.paused ? ((performance.now() - start) / 1000) % DURATION : audio.currentTime);
+    requestAnimationFrame(loop);
+  };
+  window.ready.then(loop);
+}
+</script>
+</body>
+</html>
