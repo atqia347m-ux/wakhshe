@@ -1,0 +1,1176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The first YouTube video</title>
+<style>
+  @font-face { font-family: "Space Grotesk"; font-weight: 500; src: url(fonts/SpaceGrotesk-Medium.woff2) format("woff2"); }
+  @font-face { font-family: "Space Grotesk"; font-weight: 700; src: url(fonts/SpaceGrotesk-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "Playfair Display"; font-weight: 700; src: url(fonts/PlayfairDisplay-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "VT323"; font-weight: 400; src: url(fonts/VT323-Regular.woff2) format("woff2"); }
+  html, body { margin: 0; height: 100%; background: #05090f; }
+  body { display: grid; place-items: center; }
+  canvas { max-height: 100vh; max-width: 100vw; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="timings.js"></script>
+<script>
+// TechQissa, episode 4: "The first YouTube video". A 1080x1920 YouTube Short.
+// Each frame is a pure function of time, so the page plays live or renders frame by frame.
+'use strict';
+const W = 1080, H = 1920, DURATION = Math.ceil(TIMINGS.duration * 10) / 10;
+const RENDER = new URLSearchParams(location.search).has('render');
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const C = {
+  gold0: '#f8dc93', gold1: '#d49a3a', cyan: '#62d6e8', cream: '#f4e9d0', red: '#ff5a5a',
+  amber: '#ffcf6b', ink: '#1e2a40', navy: '#0a1424', phos: '#8dffb0', lcdInk: '#1c2a12', pine: '#2f8f5b',
+};
+const TAU = Math.PI * 2;
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = x => (x = clamp(x), x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const easeOut = x => 1 - Math.pow(1 - clamp(x), 3);
+const back = x => { x = clamp(x); const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+function rng(a) {
+  return () => {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const font = (w, s, f) => `${w} ${s}px "${f}"`;
+function gold(g, y0, y1) {
+  const gr = g.createLinearGradient(0, y0, 0, y1);
+  gr.addColorStop(0, C.gold0); gr.addColorStop(1, C.gold1);
+  return gr;
+}
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function newLayer() { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }
+function sparkle(g, x, y, r, color) {
+  if (r <= 0) return;
+  g.beginPath(); g.moveTo(x, y - r);
+  g.quadraticCurveTo(x, y, x + r, y); g.quadraticCurveTo(x, y, x, y + r);
+  g.quadraticCurveTo(x, y, x - r, y); g.quadraticCurveTo(x, y, x, y - r);
+  g.fillStyle = color; g.fill();
+}
+function checkMark(g, x, y, s, color, lw) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = color; g.lineWidth = lw / s; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-0.36, 0.02); g.lineTo(-0.11, 0.27); g.lineTo(0.38, -0.28); g.stroke();
+  g.restore();
+}
+function partialLine(g, pts, f) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let left = total * clamp(f);
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length && left > 0; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], d = Math.hypot(x1 - x0, y1 - y0), u = Math.min(1, left / d);
+    g.lineTo(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u); left -= d;
+  }
+  g.stroke();
+}
+function drawPill(g, x, y, text, k, color = C.gold0) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.font = font(700, 34, 'Space Grotesk'); g.letterSpacing = '4px';
+  const w = g.measureText(text).width + 56;
+  g.fillStyle = 'rgba(8,16,30,0.92)'; rrect(g, -w / 2, -36, w, 72, 36); g.fill();
+  g.strokeStyle = color; g.lineWidth = 3; g.stroke();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 2, 3);
+  g.restore();
+}
+// a speech bubble centred on the origin, with its tail at the bottom left (side -1) or right (1)
+function bubblePath(g, w, h, r, side, tail = 1) {
+  const x0 = -w / 2, y0 = -h / 2, x1 = w / 2, y1 = h / 2, tw = 36 * tail, td = 62 * tail;
+  const bx = side * (w / 2 - r - tw);
+  g.beginPath();
+  g.moveTo(x0 + r, y0);
+  g.arcTo(x1, y0, x1, y1, r);
+  g.arcTo(x1, y1, x0, y1, r);
+  g.lineTo(bx + tw, y1); g.lineTo(bx + side * tw * 1.2, y1 + td); g.lineTo(bx - tw, y1);
+  g.arcTo(x0, y1, x0, y0, r);
+  g.arcTo(x0, y0, x1, y0, r);
+  g.closePath();
+}
+function drawEnvelope(g, x, y, s, color, a = 1) {
+  if (a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  rrect(g, -45, -30, 90, 60, 9); g.fillStyle = color; g.fill();
+  g.strokeStyle = 'rgba(10,20,36,0.6)'; g.lineWidth = 5; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-39, -23); g.lineTo(0, 7); g.lineTo(39, -23); g.stroke();
+  g.restore();
+}
+function drawPin(g, x, y, s, color) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = color; g.beginPath();
+  g.moveTo(0, 30); g.bezierCurveTo(-8, 18, -24, 4, -24, -10); g.arc(0, -10, 24, Math.PI, 0); g.bezierCurveTo(24, 4, 8, 18, 0, 30);
+  g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.92)'; g.beginPath(); g.arc(0, -10, 9, 0, TAU); g.fill();
+  g.restore();
+}
+
+// ---------- when things are said ----------
+// Each narrated line is split into phrases at its punctuation. Phrase edges snap to the pauses
+// that audio/align.py found in the voice; words share a phrase in proportion to their length.
+const IDS = ['hook', 'date', 'zoo', 'trunks', 'upload', 'sold', 'views', 'outro'];
+function wordWeight(w) {
+  const core = w.replace(/[^A-Za-z0-9#]/g, '');
+  const digits = core.replace(/\D/g, '').length;   // numbers are read out in full
+  return (digits ? digits * 3 + 3 : 0) + (core.length - digits) + 1.5;
+}
+function buildLine(s) {
+  const words = s.caption.split(/\s+/);
+  const groups = [[]];
+  words.forEach((w, i) => {
+    groups[groups.length - 1].push(i);
+    if (i < words.length - 1 && /[,.:;!?…]["”’]?$/.test(w)) groups.push([]);
+  });
+  const gw = groups.map(p => p.reduce((a, i) => a + wordWeight(words[i]), 0));
+  const GAP = 4, total = gw.reduce((a, b) => a + b, 0) + GAP * (groups.length - 1);
+  const span = s.end - s.start, pauses = s.pauses || [];
+  const bounds = [];
+  let from = s.start, cum = 0, used = -1;
+  groups.forEach((p, k) => {
+    cum += gw[k];
+    if (k === groups.length - 1) { bounds.push([from, s.end]); return; }
+    const expect = s.start + span * (cum + GAP * k + GAP / 2) / total;
+    let best = -1, score = Infinity;
+    pauses.forEach(([a, b], j) => {
+      const d = Math.abs((a + b) / 2 - expect), sc = d - 0.6 * (b - a);
+      if (j > used && d < 0.9 && sc < score) { score = sc; best = j; }
+    });
+    if (best >= 0) { bounds.push([from, pauses[best][0]]); from = pauses[best][1]; used = best; }
+    else { bounds.push([from, expect - 0.08]); from = expect + 0.08; }
+  });
+  const out = [];
+  groups.forEach((p, k) => {
+    const [a, b] = bounds[k], sw = p.reduce((x, i) => x + wordWeight(words[i]), 0);
+    let acc = 0;
+    p.forEach(i => {
+      const t0 = a + (b - a) * acc / sw;
+      acc += wordWeight(words[i]);
+      out[i] = { w: words[i], t0, t1: a + (b - a) * acc / sw, ph: k };
+    });
+  });
+  return { words: out, phrases: bounds.map(([a, b], k) => ({ t0: a, t1: b, idx: groups[k] })) };
+}
+const norm = w => w.toLowerCase().replace(/[^a-z0-9#]/g, '');
+// Word times measured from the voice where it runs words together or reads a number out long
+// ("really, really, really", "one point six five billion dollars", "three hundred fifty million").
+const WORDFIX = {
+  trunks: { 3: [15.68, 15.8], 4: [15.8, 16.32], 5: [16.32, 16.88], 6: [16.98, 17.42], 7: [17.46, 17.8], 8: [17.82, 18.1],
+    9: [18.12, 18.3], 10: [18.32, 18.56] },
+  sold: { 6: [26.64, 26.84], 7: [26.84, 27.0], 8: [27.02, 27.42], 9: [27.44, 27.56], 10: [27.56, 28.54], 11: [28.56, 30.1] },
+  views: { 0: [30.74, 30.87], 1: [30.88, 31.08], 2: [31.1, 31.42], 3: [31.44, 32.2], 4: [32.7, 32.85], 5: [32.86, 33.0],
+    6: [33.0, 33.25], 7: [33.26, 33.42], 8: [33.42, 33.56], 9: [33.56, 34.7], 10: [34.7, 35.2], 11: [35.2, 35.78] },
+};
+function fixLine(id, line) {
+  for (const [i, [a, b]] of Object.entries(WORDFIX[id] || {})) Object.assign(line.words[i], { t0: a, t1: b });
+  line.phrases.forEach(ph => {
+    ph.t0 = Math.min(...ph.idx.map(i => line.words[i].t0)); ph.t1 = Math.max(...ph.idx.map(i => line.words[i].t1));
+  });
+  return line;
+}
+const SCN = IDS.map((id, i) => {
+  const sg = TIMINGS.segments[i];
+  if (sg.id !== id) throw new Error('timings out of order: ' + sg.id);
+  return { id, seg: sg, line: fixLine(id, buildLine(sg)), t0: i === 0 ? 0 : sg.start - 0.22 };
+});
+SCN.forEach((s, i) => {
+  s.t1 = i < SCN.length - 1 ? SCN[i + 1].t0 : DURATION;
+  s.L = s.t1 - s.t0;
+  // the scene's own line, in scene-local seconds
+  s.P = k => s.line.phrases[k].t0 - s.t0;
+  s.PE = k => s.line.phrases[k].t1 - s.t0;
+  s.W = k => s.line.words[k].t0 - s.t0;
+  s.Wf = word => {
+    const i = s.line.words.findIndex(w => norm(w.w) === word);
+    if (i < 0) throw new Error(`no "${word}" in ${s.id}`);
+    return s.W(i);
+  };
+});
+const S = Object.fromEntries(SCN.map(s => [s.id, s]));
+
+// ---------- background, dust, vignette ----------
+const BG = newLayer(), VIG = newLayer();
+function buildBackground() {
+  const g = BG.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#173159'); gr.addColorStop(0.5, '#0f2244'); gr.addColorStop(1, '#091428');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  const rnd = rng(11);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (let i = 0; i < 40; i++) {           // faint circuit traces at the edges
+    const left = i % 2 === 0, dir = left ? 1 : -1;
+    let x = left ? rnd() * 150 : W - rnd() * 150, y = 120 + rnd() * (H - 240);
+    g.strokeStyle = `rgba(98,214,232,${0.04 + rnd() * 0.06})`; g.lineWidth = 2 + rnd() * 2;
+    g.beginPath(); g.moveTo(x - dir * 200, y);
+    x += dir * (30 + rnd() * 110); g.lineTo(x, y);
+    const d = (rnd() < 0.5 ? -1 : 1) * (20 + rnd() * 80);
+    x += dir * Math.abs(d); y += d; g.lineTo(x, y);
+    x += dir * (20 + rnd() * 80); g.lineTo(x, y); g.stroke();
+    g.beginPath(); g.arc(x, y, 5 + rnd() * 3, 0, TAU); g.fillStyle = '#0b1830'; g.fill(); g.stroke();
+  }
+  const v = VIG.getContext('2d');
+  const vg = v.createRadialGradient(W / 2, H * 0.45, H * 0.3, W / 2, H * 0.45, H * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,4,10,0.5)');
+  v.fillStyle = vg; v.fillRect(0, 0, W, H);
+}
+function drawDust(g, t) {
+  for (let i = 0; i < 44; i++) {
+    const sp = 12 + 30 * hash(i + 200), span = H + 100;
+    const x = hash(i) * W + Math.sin(t * 0.4 + i) * 24;
+    const y = (((hash(i + 100) * span - t * sp) % span) + span) % span - 50;
+    g.fillStyle = `rgba(200,230,255,${0.05 + 0.14 * hash(i + 400)})`;
+    g.beginPath(); g.arc(x, y, 1.2 + 2.4 * hash(i + 300), 0, TAU); g.fill();
+  }
+}
+
+// ---------- scenes ----------
+// Each scene draws onto its own transparent layer in scene-local time lt.
+
+const fmtTime = sec => `0:${String(Math.min(59, Math.floor(sec + 1e-6))).padStart(2, '0')}`;
+
+// ---------- the elephant ----------
+const ELE = { body: '#a7b4c6', shade: '#8696ab', far: '#7a8aa0', line: '#56657c', inner: '#caa9b3' };
+const TRUNK_ROOT = [192, -214];
+// The trunk's centre line from its root, in elephant units: [x, y, width] points.
+// reach 0: it hangs down with the tip turned forward; reach 1: it points straight ahead, the tip curled up.
+function trunkPoints(L, reach, curl = 0, wob = 0) {
+  const n = Math.max(10, Math.ceil(L / 7)), pts = [[0, 0, 46]];
+  let x = 0, y = 0;
+  for (let i = 1; i <= n; i++) {
+    const u = i / n * L, f = i / n;
+    const hang = lerp(1.5, 1.32, f) - 1.15 * Math.pow(seg(u, L - 75, L), 1.6);
+    const fwd = lerp(1.3, 0.08, ease(seg(u, 0, 95))) - (1.7 + curl) * Math.pow(seg(u, L - 85, L), 1.5);
+    const th = lerp(hang, fwd, reach) + wob * Math.sin(f * 4 + wob * 3) * 0.12;
+    x += Math.cos(th) * L / n; y += Math.sin(th) * L / n;
+    pts.push([x, y, lerp(46, 18, Math.pow(f, 0.85))]);
+  }
+  return pts;
+}
+function drawTrunk(g, pts) {
+  const left = [], right = [];
+  let dx = 1, dy = 0;
+  pts.forEach((p, i) => {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    dx = b[0] - a[0]; dy = b[1] - a[1]; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+    const w = p[2] / 2;
+    left.push([p[0] - dy * w, p[1] + dx * w]); right.push([p[0] + dy * w, p[1] - dx * w]);
+  });
+  const tip = pts[pts.length - 1], ang = Math.atan2(dy, dx);
+  g.beginPath(); g.moveTo(left[0][0], left[0][1]);
+  for (const p of left) g.lineTo(p[0], p[1]);
+  g.arc(tip[0], tip[1], tip[2] / 2, ang + Math.PI / 2, ang - Math.PI / 2, true);
+  for (let i = right.length - 1; i >= 0; i--) g.lineTo(right[i][0], right[i][1]);
+  g.closePath();
+  g.fillStyle = ELE.body; g.fill(); g.strokeStyle = ELE.line; g.lineWidth = 4; g.stroke();
+  g.strokeStyle = 'rgba(70,82,100,0.32)'; g.lineWidth = 3;
+  for (let i = 4; i < pts.length - 2; i += 3) {
+    const [x0, y0] = left[i], [x1, y1] = right[i];
+    g.beginPath(); g.moveTo(lerp(x0, x1, 0.2), lerp(y0, y1, 0.2)); g.lineTo(lerp(x0, x1, 0.8), lerp(y0, y1, 0.8)); g.stroke();
+  }
+}
+// A friendly elephant standing on (x, y), facing right (dir 1) or left (-1). Returns its trunk points.
+function drawElephant(g, x, y, s, o = {}) {
+  const dir = o.dir || 1, t = o.t || 0;
+  g.save(); g.translate(x, y); g.scale(s * dir, s); g.lineJoin = 'round'; g.lineCap = 'round';
+  const leg = (lx, col) => {
+    g.fillStyle = col; rrect(g, lx - 28, -130, 56, 130, [12, 12, 18, 18]); g.fill();
+    g.strokeStyle = ELE.line; g.lineWidth = 4; g.stroke();
+    g.fillStyle = '#ece4d2';
+    for (const k of [-15, 0, 15]) { g.beginPath(); g.ellipse(lx + k, -5, 6, 5, 0, Math.PI, TAU); g.fill(); }
+  };
+  leg(-92, ELE.far); leg(48, ELE.far); leg(-58, ELE.body); leg(92, ELE.body);
+  const sw = Math.sin(t * 3);
+  g.strokeStyle = ELE.shade; g.lineWidth = 10;
+  g.beginPath(); g.moveTo(-152, -214); g.quadraticCurveTo(-182 + 6 * sw, -170, -172 + 10 * sw, -128); g.stroke();
+  g.fillStyle = '#4c566a'; g.beginPath(); g.ellipse(-172 + 10 * sw, -118, 9, 15, 0.2, 0, TAU); g.fill();
+  const bg = g.createLinearGradient(0, -310, 0, -90); bg.addColorStop(0, ELE.body); bg.addColorStop(1, ELE.shade);
+  g.fillStyle = bg; g.beginPath(); g.ellipse(-4, -200, 165, 110, 0, 0, TAU); g.fill();
+  g.strokeStyle = ELE.line; g.lineWidth = 4; g.stroke();
+  const pts = trunkPoints(o.trunk ?? 175, o.reach ?? 0, o.curl || 0, o.wob || 0);
+  g.save(); g.translate(TRUNK_ROOT[0], TRUNK_ROOT[1]); drawTrunk(g, pts); g.restore();
+  const hg = g.createLinearGradient(0, -320, 0, -150); hg.addColorStop(0, ELE.body); hg.addColorStop(1, ELE.shade);
+  g.fillStyle = hg; g.beginPath(); g.arc(146, -236, 84, 0, TAU); g.fill();
+  g.strokeStyle = ELE.line; g.lineWidth = 4; g.stroke();
+  g.save(); g.translate(104, -246); g.scale(0.84 + 0.16 * Math.sin(o.ear || 0), 1);
+  g.beginPath(); g.moveTo(10, -72); g.bezierCurveTo(-92, -92, -118, 26, -62, 82); g.bezierCurveTo(-30, 114, 14, 78, 12, 24); g.closePath();
+  g.fillStyle = ELE.shade; g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(-2, -48); g.bezierCurveTo(-70, -60, -88, 22, -50, 60); g.bezierCurveTo(-28, 82, 0, 56, 0, 18); g.closePath();
+  g.globalAlpha *= 0.55; g.fillStyle = ELE.inner; g.fill();
+  g.restore();
+  g.fillStyle = '#1d2533'; g.beginPath(); g.arc(178, -258, 8, 0, TAU); g.fill();
+  g.fillStyle = '#ffffff'; g.beginPath(); g.arc(181, -261, 2.6, 0, TAU); g.fill();
+  g.strokeStyle = '#f3ecda'; g.lineWidth = 11;
+  g.beginPath(); g.moveTo(196, -196); g.quadraticCurveTo(214, -176, 236, -182); g.stroke();
+  g.restore();
+  return pts;
+}
+
+// ---------- people, palms, the zoo ----------
+// A person seen from the front, with no face drawn; feet on (x, y), about 570 units tall.
+function drawPerson(g, x, y, s, o = {}) {
+  g.save(); g.translate(x, y); g.scale(s, s); g.lineJoin = 'round';
+  const shirt = o.shirt || '#3d6f7a', skin = '#d6a982';
+  g.fillStyle = '#2d3a55'; rrect(g, -60, -255, 54, 255, 14); g.fill(); rrect(g, 6, -255, 54, 255, 14); g.fill();
+  g.fillStyle = '#1a1f2b'; g.beginPath(); g.ellipse(-35, -6, 42, 14, 0, 0, TAU); g.fill(); g.beginPath(); g.ellipse(35, -6, 42, 14, 0, 0, TAU); g.fill();
+  const arm = (side, ang) => {
+    g.save(); g.translate(side * 74, -425); g.rotate(ang);
+    g.fillStyle = shirt; rrect(g, -21, -6, 42, 160, 20); g.fill();
+    g.fillStyle = skin; g.beginPath(); g.arc(0, 166, 20, 0, TAU); g.fill();
+    g.restore();
+  };
+  arm(-1, 0.1); arm(1, -0.1 - (o.point || 0));
+  g.fillStyle = shirt; rrect(g, -82, -448, 164, 222, [44, 44, 14, 14]); g.fill();
+  g.fillStyle = 'rgba(0,0,0,0.14)'; g.beginPath(); g.moveTo(-26, -448); g.lineTo(0, -408); g.lineTo(26, -448); g.closePath(); g.fill();
+  g.fillStyle = skin; rrect(g, -19, -478, 38, 42, 8); g.fill();
+  g.beginPath(); g.arc(0, -522, 56, 0, TAU); g.fill();
+  g.fillStyle = '#2a1f17'; g.beginPath(); g.arc(0, -528, 59, Math.PI * 1.02, Math.PI * 1.98); g.closePath(); g.fill();
+  g.restore();
+}
+function drawPalm(g, x, y, s, t) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = '#8a6a45'; g.lineWidth = 16; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(-18, -120, 12, -230); g.stroke();
+  g.fillStyle = '#3f8f52';
+  for (let i = 0; i < 7; i++) {
+    g.save(); g.translate(12, -230); g.rotate(-Math.PI / 2 + (i - 3) * 0.55 + 0.05 * Math.sin(t * 1.5 + i));
+    const droop = (i < 3 ? -1 : 1) * 16;
+    g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(60, -10 - droop, 118, droop * 0.9); g.quadraticCurveTo(60, 12 - droop * 0.4, 0, 0); g.fill();
+    g.restore();
+  }
+  g.restore();
+}
+// The zoo picture, painted into an offscreen canvas c of any size (laid out on 800x600).
+const ZOO_HI = document.createElement('canvas'); ZOO_HI.width = 800; ZOO_HI.height = 600;
+const ZOO_LO = document.createElement('canvas'); ZOO_LO.width = 320; ZOO_LO.height = 240;    // the 2005 video: soft and small
+function renderZoo(c, t, o = {}) {
+  const g = c.getContext('2d'), k = c.width / 800;
+  g.setTransform(k, 0, 0, k, 0, 0); g.globalAlpha = 1;
+  const sky = g.createLinearGradient(0, 0, 0, 330); sky.addColorStop(0, '#7cc6ec'); sky.addColorStop(1, '#d4f0fb');
+  g.fillStyle = sky; g.fillRect(0, 0, 800, 600);
+  const sun = g.createRadialGradient(660, 70, 10, 660, 70, 260);
+  sun.addColorStop(0, 'rgba(255,250,220,0.9)'); sun.addColorStop(1, 'rgba(255,250,220,0)');
+  g.fillStyle = sun; g.fillRect(0, 0, 800, 600);
+  g.fillStyle = '#6fa86a';
+  for (let i = 0; i < 9; i++) { g.beginPath(); g.arc(i * 100 + 20 * hash(i), 250 - 30 * hash(i + 3), 60 + 25 * hash(i + 7), 0, TAU); g.fill(); }
+  drawPalm(g, 90, 300, 0.9, t); drawPalm(g, 735, 290, 1.0, t + 1);
+  g.fillStyle = '#c4a172'; g.beginPath(); g.moveTo(0, 300);
+  for (let x = 0; x <= 800; x += 50) g.lineTo(x, 268 + 22 * hash(x + 0.5));
+  g.lineTo(800, 360); g.lineTo(0, 360); g.closePath(); g.fill();
+  g.fillStyle = 'rgba(120,90,55,0.25)';
+  for (let i = 0; i < 10; i++) { g.beginPath(); g.ellipse(40 + i * 80, 300 + 15 * hash(i + 40), 30, 12, 0, 0, TAU); g.fill(); }
+  const gr = g.createLinearGradient(0, 330, 0, 600); gr.addColorStop(0, '#d9bd8e'); gr.addColorStop(1, '#c9a874');
+  g.fillStyle = gr; g.fillRect(0, 340, 800, 260);
+  g.fillStyle = 'rgba(80,60,40,0.18)';
+  g.beginPath(); g.ellipse(640, 432, 80, 10, 0, 0, TAU); g.fill(); g.beginPath(); g.ellipse(472, 446, 105, 12, 0, 0, TAU); g.fill();
+  drawElephant(g, 640, 430, 0.4, { dir: -1, trunk: 175, reach: 0.2 + 0.18 * Math.sin(t * 1.7), ear: t * 3, t });
+  drawElephant(g, 472, 444, 0.55, { dir: -1, trunk: 175, reach: 0.25 + 0.2 * Math.sin(t * 1.3 + 1), ear: t * 2.4 + 1, t: t + 1 });
+  g.fillStyle = '#7b5a3a'; g.fillRect(0, 452, 800, 12); g.fillRect(0, 494, 800, 12);
+  for (let x = 20; x < 800; x += 120) { rrect(g, x, 430, 18, 170, 4); g.fill(); }
+  if (o.person) drawPerson(g, 215, 770, 0.95, { point: o.point || 0 });
+  g.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+// ---------- screens and badges ----------
+// A plain video player around a screen centred on (x, y). Returns where the total time sits.
+function drawPlayer(g, x, y, w, h, pic, o = {}) {
+  const pad = 14, bar = 72, X = x - w / 2 - pad, Y = y - h / 2 - pad, BW = w + 2 * pad, BH = h + 2 * pad + bar;
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 50; g.shadowOffsetY = 18;
+  g.fillStyle = '#0a1222'; rrect(g, X, Y, BW, BH, 26); g.fill(); g.restore();
+  g.strokeStyle = 'rgba(248,220,147,0.25)'; g.lineWidth = 3; rrect(g, X, Y, BW, BH, 26); g.stroke();
+  g.save(); rrect(g, x - w / 2, y - h / 2, w, h, 12); g.clip();
+  g.fillStyle = '#05080f'; g.fillRect(x - w / 2, y - h / 2, w, h);
+  if (pic) pic(g, x - w / 2, y - h / 2, w, h);
+  g.restore();
+  const cy = y + h / 2 + pad + bar / 2 - 6, px = x - w / 2 + 10, prog = clamp(o.prog || 0), total = o.total ?? 19;
+  g.fillStyle = C.cream;
+  if (o.playing) { rrect(g, px, cy - 15, 10, 30, 3); g.fill(); rrect(g, px + 17, cy - 15, 10, 30, 3); g.fill(); }
+  else { g.beginPath(); g.moveTo(px + 2, cy - 16); g.lineTo(px + 28, cy); g.lineTo(px + 2, cy + 16); g.closePath(); g.fill(); }
+  g.font = font(700, 30, 'Space Grotesk'); g.textBaseline = 'middle'; g.textAlign = 'left';
+  const cur = fmtTime(prog * total) + ' / ', tot = fmtTime(total);
+  const wc = g.measureText(cur).width, wt = g.measureText(tot).width, tx = x + w / 2 - 6 - wt;
+  const tx0 = px + 50, tx1 = tx - wc - 28;
+  g.fillStyle = 'rgba(244,233,208,0.22)'; rrect(g, tx0, cy - 5, tx1 - tx0, 10, 5); g.fill();
+  if (prog > 0) { g.fillStyle = C.gold0; rrect(g, tx0, cy - 5, Math.max(10, (tx1 - tx0) * prog), 10, 5); g.fill(); }
+  g.fillStyle = C.gold0; g.beginPath(); g.arc(tx0 + (tx1 - tx0) * prog, cy, 12, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(244,233,208,0.75)'; g.fillText(cur, tx - wc, cy + 1);
+  g.fillStyle = (o.hi || 0) > 0 ? C.gold0 : C.cream; g.fillText(tot, tx, cy + 1);
+  return { tx: tx + wt / 2, ty: cy, tw: wt };
+}
+function drawPlayButton(g, x, y, k, press = 0) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); const sc = k * (1 - 0.15 * press); g.scale(sc, sc); g.globalAlpha *= clamp(k);
+  g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 24;
+  g.fillStyle = 'rgba(244,233,208,0.95)'; g.beginPath(); g.arc(0, 0, 78, 0, TAU); g.fill();
+  g.shadowColor = 'transparent';
+  g.fillStyle = C.navy; g.beginPath(); g.moveTo(-22, -34); g.lineTo(40, 0); g.lineTo(-22, 34); g.closePath(); g.fill();
+  g.restore();
+}
+function ringAround(g, x, y, rx, ry, k, a = 1) {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.globalAlpha *= a; g.strokeStyle = C.gold0; g.lineWidth = 6; g.lineCap = 'round';
+  g.shadowColor = 'rgba(248,220,147,0.7)'; g.shadowBlur = 16;
+  g.beginPath(); g.ellipse(x, y, rx, ry, 0, -Math.PI / 2, -Math.PI / 2 + TAU * ease(k)); g.stroke();
+  g.restore();
+}
+// a gold starburst sticker
+function drawBadge(g, x, y, text, k, size = 44) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.rotate(-0.14); g.scale(k, k);
+  g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 16; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -60, 60); g.beginPath();
+  for (let i = 0; i < 28; i++) { const r = i % 2 ? 56 : 68, a = i / 28 * TAU; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  g.closePath(); g.fill(); g.shadowColor = 'transparent';
+  g.fillStyle = C.navy; g.font = font(700, size, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 0, 3);
+  g.restore();
+}
+// a camcorder's view: corner marks, REC and a running time code
+function drawViewfinder(g, x, y, w, h, pic, lt, o = {}) {
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 50; g.shadowOffsetY = 18;
+  g.fillStyle = '#0a1222'; rrect(g, x - w / 2 - 16, y - h / 2 - 16, w + 32, h + 32, 26); g.fill(); g.restore();
+  g.save(); rrect(g, x - w / 2, y - h / 2, w, h, 10); g.clip();
+  pic(g, x - w / 2, y - h / 2, w, h);
+  g.restore();
+  const m = 30, c = 46;
+  g.save(); g.strokeStyle = 'rgba(255,255,255,0.92)'; g.lineWidth = 5; g.lineCap = 'round';
+  g.shadowColor = 'rgba(0,0,0,0.4)'; g.shadowBlur = 6;
+  for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    const cx = x + sx * (w / 2 - m), cy = y + sy * (h / 2 - m);
+    g.beginPath(); g.moveTo(cx, cy - sy * c); g.lineTo(cx, cy); g.lineTo(cx - sx * c, cy); g.stroke();
+  }
+  const on = o.rec && Math.sin(lt * 6) > -0.3;
+  g.fillStyle = on ? '#ff4a4a' : 'rgba(255,74,74,0.35)'; g.beginPath(); g.arc(x - w / 2 + 72, y - h / 2 + 68, 12, 0, TAU); g.fill();
+  g.fillStyle = '#ffffff'; g.font = font(400, 48, 'VT323'); g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText('REC', x - w / 2 + 94, y - h / 2 + 70);
+  g.textAlign = 'right'; g.fillText(o.tc || '00:00:00', x + w / 2 - 64, y - h / 2 + 70);
+  g.restore();
+}
+// Rolling digit wheels for a number like "$1,650,000,000": as k goes from 0 to 1 the wheels
+// spin up from zero and settle on their digits, left to right.
+function odoSettle(n, i) { return (n > 1 ? i / (n - 1) * 0.55 : 0) + 0.45; }
+function drawOdometer(g, cx, cy, text, k, o = {}) {
+  const dh = o.h || 110, dw = o.w || 66, gap = o.gap ?? 6, cw = o.cw || 28;
+  const items = [...text].map(ch => ({ ch, w: /\d/.test(ch) ? dw : /[$+]/.test(ch) ? dw * 0.8 : cw }));
+  const total = items.reduce((a, it) => a + it.w + gap, -gap), n = items.filter(it => /\d/.test(it.ch)).length;
+  let x = cx - total / 2, di = 0;
+  g.save(); g.font = font(700, Math.round(dh * 0.7), 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const it of items) {
+    if (/\d/.test(it.ch)) {
+      const a = odoSettle(n, di) - 0.45, kk = ease(seg(k, a, a + 0.45));
+      const pos = (+it.ch + 10 * (2 + (n - di) % 3)) * kk;
+      g.fillStyle = '#131e33'; rrect(g, x, cy - dh / 2, it.w, dh, 12); g.fill();
+      g.save(); rrect(g, x, cy - dh / 2, it.w, dh, 12); g.clip();
+      const base = Math.floor(pos), f = pos - base;
+      g.fillStyle = kk >= 1 ? (o.color || C.gold0) : C.cream;
+      g.fillText(String(base % 10), x + it.w / 2, cy + 4 - f * dh);
+      g.fillText(String((base + 1) % 10), x + it.w / 2, cy + 4 + (1 - f) * dh);
+      const sh = g.createLinearGradient(0, cy - dh / 2, 0, cy + dh / 2);
+      sh.addColorStop(0, 'rgba(0,0,0,0.5)'); sh.addColorStop(0.28, 'rgba(0,0,0,0)'); sh.addColorStop(0.72, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(0,0,0,0.5)');
+      g.fillStyle = sh; g.fillRect(x, cy - dh / 2, it.w, dh);
+      g.restore();
+      di++;
+    } else {
+      g.fillStyle = o.color || C.gold0; g.fillText(it.ch, x + it.w / 2, cy + (it.ch === ',' ? dh * 0.22 : 4));
+    }
+    x += it.w + gap;
+  }
+  g.restore();
+}
+function drawFlap(g, x, y, w, h, from, to, f) {
+  const face = (d, top, sy = 1) => {
+    g.save(); g.translate(x, y); g.scale(1, sy);
+    g.beginPath(); top ? g.rect(-w / 2, -h / 2, w, h / 2) : g.rect(-w / 2, 0, w, h / 2); g.clip();
+    g.fillStyle = top ? '#18253d' : '#131e33'; rrect(g, -w / 2, -h / 2, w, h, 18); g.fill();
+    g.fillStyle = C.cream; g.font = font(700, h * 0.72, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(d, 0, h * 0.04);
+    g.restore();
+  };
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 24; g.shadowOffsetY = 10;
+  g.fillStyle = '#131e33'; rrect(g, x - w / 2, y - h / 2, w, h, 18); g.fill(); g.restore();
+  face(f > 0 ? to : from, true);
+  face(f >= 1 ? to : from, false);
+  if (f > 0 && f < 0.5) face(from, true, 1 - 2 * f);
+  if (f >= 0.5 && f < 1) face(to, false, 2 * f - 1);
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x - w / 2, y - 2, w, 4);
+}
+function drawPinLabel(g, x, y, label, k, color = C.cyan) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.font = font(700, 42, 'Space Grotesk'); g.letterSpacing = '6px'; g.textBaseline = 'middle'; g.textAlign = 'left';
+  const tw = g.measureText(label).width, x0 = -(tw + 56) / 2;
+  drawPin(g, x0 + 18, -4, 1, C.red);
+  g.fillStyle = color; g.fillText(label, x0 + 56, 3);
+  g.letterSpacing = '0px'; g.restore();
+}
+
+// 1. The very first video on YouTube is just 19 seconds long. And it's all about elephants.
+const PL = { x: 540, y: 900, w: 640, h: 480 };
+function hookPlan(s) { const tE = s.Wf('elephants'); return { press: tE - 0.32, play: tE - 0.14 }; }
+function sHook(g, lt, s) {
+  const p = hookPlan(s), t1 = s.Wf('first'), t19 = s.Wf('19'), tL = s.Wf('long');
+  const pk = back(seg(lt, 0.05, 0.45)), playing = lt >= p.play;
+  if (playing) renderZoo(ZOO_LO, lt - p.play, { person: true });
+  const prog = playing ? (lt - p.play) / 19 : ease(seg(lt, tL - 0.05, tL + 0.5));
+  g.save(); g.translate(PL.x, PL.y); g.scale(pk, pk); g.translate(-PL.x, -PL.y);
+  const info = drawPlayer(g, PL.x, PL.y, PL.w, PL.h, (g2, x, y, w, h) => {
+    const gr = g2.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, '#16233b'); gr.addColorStop(1, '#070c16');
+    g2.fillStyle = gr; g2.fillRect(x, y, w, h);
+    if (playing) { g2.globalAlpha = easeOut(seg(lt, p.play, p.play + 0.3)); g2.drawImage(ZOO_LO, x, y, w, h); g2.globalAlpha = 1; }
+  }, { prog, playing, hi: seg(lt, t19 - 0.1, t19 + 0.2) });
+  const press = seg(lt, p.press, p.press + 0.08) * (1 - seg(lt, p.press + 0.1, p.play));
+  drawPlayButton(g, PL.x, PL.y, 1 - easeOut(seg(lt, p.play, p.play + 0.3)), press);
+  g.restore();
+  drawBadge(g, PL.x - PL.w / 2 + 2, PL.y - PL.h / 2 + 2, '#1', back(seg(lt, t1 - 0.05, t1 + 0.3)), 46);
+  if (pk >= 1) ringAround(g, info.tx, info.ty, info.tw / 2 + 28, 34, seg(lt, t19 - 0.12, t19 + 0.35), 1 - seg(lt, p.play, p.play + 0.3));
+}
+
+// 2. April 23, 2005.
+function drawCalendarIcon(g, x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = C.cream; rrect(g, -22, -20, 44, 42, 7); g.fill();
+  g.fillStyle = C.red; rrect(g, -22, -20, 44, 14, [7, 7, 0, 0]); g.fill();
+  g.fillStyle = '#e8eef8'; for (const cx of [-10, 10]) { rrect(g, cx - 3, -27, 6, 12, 3); g.fill(); }
+  g.fillStyle = 'rgba(10,20,36,0.55)';
+  for (let r = 0; r < 2; r++) for (let c = 0; c < 3; c++) g.fillRect(-15 + c * 11, 1 + r * 9, 7, 5);
+  g.restore();
+}
+function drawZooGate(g, cx, gy, s, lt) {
+  g.save(); g.translate(cx, gy); g.scale(s, s);
+  drawElephant(g, 468, -112, 0.78, { dir: -1, trunk: 205, reach: 0.55 + 0.3 * Math.sin(lt * 2.1), curl: 0.3, ear: lt * 3, t: lt });
+  g.fillStyle = '#b8955f'; rrect(g, -560, -205, 1120, 205, 10); g.fill();
+  g.fillStyle = '#a07c4a'; rrect(g, -570, -218, 1140, 28, 8); g.fill();
+  g.fillStyle = 'rgba(255,240,210,0.12)';
+  for (let i = 0; i < 16; i++) { g.beginPath(); g.ellipse(-520 + i * 68, -120 + 50 * hash(i + 60), 26, 12, 0, 0, TAU); g.fill(); }
+  drawPalm(g, -440, 0, 1.5, lt); drawPalm(g, 520, 0, 1.35, lt + 2);
+  g.fillStyle = '#1b2232'; g.fillRect(-130, -310, 260, 310);
+  g.strokeStyle = '#8b6b44'; g.lineWidth = 9; g.lineCap = 'butt';
+  for (let x = -104; x <= 104; x += 52) { g.beginPath(); g.moveTo(x, -310); g.lineTo(x, 0); g.stroke(); }
+  g.beginPath(); g.moveTo(-130, -200); g.lineTo(130, -200); g.stroke();
+  for (const px of [-170, 170]) {
+    g.fillStyle = '#d7b67c'; g.fillRect(px - 42, -400, 84, 400);
+    g.fillStyle = '#a07c4a'; g.fillRect(px - 54, -424, 108, 30);
+  }
+  g.fillStyle = '#0d1a30'; rrect(g, -230, -556, 460, 128, 24); g.fill(); g.strokeStyle = C.gold1; g.lineWidth = 7; g.stroke();
+  g.fillStyle = gold(g, -535, -450); g.font = font(700, 96, 'Playfair Display'); g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('ZOO', 0, -486);
+  g.restore();
+}
+function sDate(g, lt, s) {
+  const gy = 1240;
+  const sand = g.createLinearGradient(0, gy - 10, 0, 1560);
+  sand.addColorStop(0, 'rgba(216,185,140,0.24)'); sand.addColorStop(1, 'rgba(216,185,140,0)');
+  g.fillStyle = sand; g.beginPath(); g.moveTo(0, gy + 4); g.quadraticCurveTo(540, gy - 22, W, gy + 4); g.lineTo(W, 1560); g.lineTo(0, 1560); g.closePath(); g.fill();
+  const bk = easeOut(seg(lt, 0, 0.6));
+  g.save(); g.globalAlpha = bk; g.translate(0, 40 * (1 - bk)); drawZooGate(g, 540, gy, 0.8, s.t0 + lt); g.restore();
+  const ta = s.Wf('april'), pk = back(seg(lt, ta - 0.05, ta + 0.3));
+  if (pk > 0) {
+    g.save(); g.translate(540, 690); g.scale(pk, pk);
+    g.font = font(700, 46, 'Space Grotesk'); g.letterSpacing = '8px'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    const label = 'APRIL 23', tw = g.measureText(label).width, x0 = -(tw + 66) / 2;
+    drawCalendarIcon(g, x0 + 24, 0, 1.1);
+    g.fillStyle = C.cyan; g.fillText(label, x0 + 66, 3);
+    g.letterSpacing = '0px'; g.restore();
+  }
+  const ty = s.Wf('2005'), fk = easeOut(seg(lt, 0.1, 0.5));
+  [...'2005'].forEach((d, i) => {
+    if (fk <= 0) return;
+    g.save(); g.globalAlpha = fk; g.translate(0, 30 * (1 - fk));
+    drawFlap(g, 306 + i * 156, 520, 140, 190, '', d, seg(lt, ty - 0.12 + i * 0.09, ty + 0.12 + i * 0.09));
+    g.restore();
+  });
+}
+
+// 3. Jawed Karim, one of YouTube's three founders, is standing at the San Diego Zoo.
+function drawAvatar(g, x, y, s, color, ring, a = 1) {
+  if (s <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  g.beginPath(); g.arc(0, 0, 130, 0, TAU); g.fillStyle = 'rgba(8,16,30,0.92)'; g.fill();
+  g.save(); g.clip();
+  g.fillStyle = color;
+  g.beginPath(); g.arc(0, -30, 50, 0, TAU); g.fill();
+  g.beginPath(); g.moveTo(-100, 130); g.bezierCurveTo(-100, 50, -60, 36, 0, 36); g.bezierCurveTo(60, 36, 100, 50, 100, 130); g.closePath(); g.fill();
+  g.restore();
+  g.lineWidth = 8; g.strokeStyle = ring; g.beginPath(); g.arc(0, 0, 130, 0, TAU); g.stroke();
+  g.restore();
+}
+function drawNameTag(g, x, y, k, a = 1) {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k); g.globalAlpha *= a;
+  g.font = font(700, 46, 'Space Grotesk'); g.letterSpacing = '5px';
+  const w1 = g.measureText('JAWED KARIM').width;
+  g.font = font(700, 25, 'Space Grotesk'); g.letterSpacing = '6px';
+  const w2 = g.measureText('YOUTUBE CO-FOUNDER').width;
+  const w = Math.max(w1, w2) + 76;
+  g.fillStyle = 'rgba(8,16,30,0.94)'; rrect(g, -w / 2, -60, w, 120, 30); g.fill();
+  g.strokeStyle = C.gold0; g.lineWidth = 3; g.stroke();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = font(700, 46, 'Space Grotesk'); g.letterSpacing = '5px'; g.fillStyle = C.cream; g.fillText('JAWED KARIM', 3, -14);
+  g.font = font(700, 25, 'Space Grotesk'); g.letterSpacing = '6px'; g.fillStyle = C.cyan; g.fillText('YOUTUBE CO-FOUNDER', 3, 31);
+  g.letterSpacing = '0px'; g.restore();
+}
+function zooPlan(s) { const shift = s.P(2) - 0.3; return { shift, rec: shift + 0.5 }; }
+function sZoo(g, lt, s) {
+  const p = zooPlan(s), tK = s.W(0), t3 = s.Wf('three'), tSan = s.Wf('san');
+  const out = ease(seg(lt, p.shift, p.shift + 0.5)), al = 1 - seg(lt, p.shift + 0.15, p.shift + 0.45);
+  if (al > 0) {
+    const cy = lerp(840, 600, out), sc = lerp(1, 0.6, out);
+    const kc = back(seg(lt, tK - 0.12, tK + 0.25));
+    const ks = [back(seg(lt, t3 - 0.18, t3 + 0.18)), back(seg(lt, t3 - 0.06, t3 + 0.3))];
+    for (const [i, side] of [[0, -1], [1, 1]]) {
+      drawAvatar(g, 540 + side * 320 * sc, cy + 40 * sc, 0.76 * sc * ks[i], 'rgba(98,214,232,0.7)', 'rgba(98,214,232,0.5)', al);
+    }
+    drawAvatar(g, 540, cy, sc * kc, C.gold0, C.gold0, al);
+    drawNameTag(g, 540, cy + 222 * sc, back(seg(lt, tK + 0.05, tK + 0.4)) * sc, al);
+  }
+  const vk = easeOut(seg(lt, p.shift + 0.05, p.shift + 0.6));
+  if (vk > 0) {
+    const rec = lt - p.rec;
+    renderZoo(ZOO_HI, s.t0 + lt, { person: true, point: 1.25 * ease(seg(lt, p.shift + 1.1, p.shift + 1.6)) });
+    g.save(); g.globalAlpha = clamp(vk * 1.6);
+    drawViewfinder(g, 540, lerp(1500, 965, vk), 720, 540, (g2, x, y, w, h) => g2.drawImage(ZOO_HI, x, y, w, h), lt,
+      { rec: rec > 0, tc: `00:00:${String(Math.max(0, Math.floor(rec))).padStart(2, '0')}` });
+    g.restore();
+  }
+  drawPinLabel(g, 540, 612, 'SAN DIEGO ZOO', back(seg(lt, tSan - 0.08, tSan + 0.25)));
+}
+
+// 4. His big news? The elephants have really, really, really long trunks.
+const TR = { x: 290, y: 1180, s: 0.92, steps: [330, 460, 590] };
+function trunkState(s, lt) {
+  const reach = ease(seg(lt, s.Wf('elephants') - 0.1, s.Wf('elephants') + 0.45));
+  let L = 175 + 55 * reach;
+  [6, 7, 8].forEach((w, i) => { L = lerp(L, TR.steps[i], back(seg(lt, s.W(w) - 0.04, s.W(w) + 0.2))); });
+  return { L, reach };
+}
+function sTrunks(g, lt, s) {
+  const tN = s.Wf('news'), tL = s.Wf('long'), tT = s.Wf('trunks');
+  const bk = easeOut(seg(lt, tN - 0.25, tN + 0.1));
+  if (bk > 0) {
+    g.save(); g.translate(540 - 760 * (1 - bk), 560);
+    g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 24; g.shadowOffsetY = 8;
+    g.fillStyle = C.red; rrect(g, -270, -58, 540, 116, 20); g.fill(); g.shadowColor = 'transparent';
+    g.fillStyle = '#ffffff'; g.font = font(700, 66, 'Space Grotesk'); g.letterSpacing = '8px'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('BIG NEWS', 4, 5); g.letterSpacing = '0px';
+    g.restore();
+  }
+  const ek = easeOut(seg(lt, 0, 0.55)), ex = TR.x - 440 * (1 - ek);
+  const { L, reach } = trunkState(s, lt);
+  const curl = 0.5 * Math.sin(Math.PI * seg(lt, tL - 0.05, tT + 0.45));
+  g.fillStyle = 'rgba(0,0,0,0.25)'; g.beginPath(); g.ellipse(ex, TR.y + 6, 190, 22, 0, 0, TAU); g.fill();
+  const pts = drawElephant(g, ex, TR.y, TR.s, { trunk: L, reach, curl, ear: lt * 3.2, t: lt, wob: 0.3 * Math.sin(lt * 2) });
+  const toScreen = q => [ex + TR.s * (TRUNK_ROOT[0] + q[0]), TR.y + TR.s * (TRUNK_ROOT[1] + q[1])];
+  const fin = trunkPoints(TR.steps[2], 1, 0, 0);
+  [6, 7, 8].forEach((w, i) => {
+    const k = back(seg(lt, s.W(w) - 0.03, s.W(w) + 0.22));
+    if (k <= 0) return;
+    const [x, y] = toScreen(fin[Math.round((TR.steps[i] - 110) / TR.steps[2] * (fin.length - 1))]);
+    g.save(); g.translate(x, y - 105 - 72 * i); g.rotate(i % 2 ? 0.09 : -0.09); g.scale(k, k);
+    g.font = font(700, 60, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineJoin = 'round'; g.lineWidth = 12; g.strokeStyle = 'rgba(4,9,18,0.92)'; g.strokeText('REALLY', 0, 0);
+    g.fillStyle = [C.cream, C.gold0, C.amber][i]; g.fillText('REALLY', 0, 0);
+    g.restore();
+  });
+  const sk = seg(lt, tT - 0.05, tT + 0.7);
+  if (sk > 0 && sk < 1) {
+    const [x, y] = toScreen(pts[pts.length - 1]);
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * TAU + lt * 1.5, r = 36 + 56 * sk;
+      sparkle(g, x + Math.cos(a) * r, y + Math.sin(a) * r, 17 * Math.sin(Math.PI * sk), i % 2 ? C.cream : C.gold0);
+    }
+  }
+}
+
+// 5. He calls it "Me at the zoo," and uploads it to a brand-new website almost nobody has heard of.
+const UP = { x: 540, y: 880, w: 820, h: 600 }, TITLE = 'Me at the zoo';
+function uploadPlan(s) {
+  const tUp = s.Wf('uploads');
+  return { type0: s.Wf('me') - 0.05, type1: s.Wf('zoo') + 0.3, press: tUp - 0.08, prog0: tUp + 0.05, prog1: tUp + 1.0,
+    card: tUp + 1.1, tNew: s.Wf('brandnew'), tAlmost: s.Wf('almost') };
+}
+function drawUploadPage(g, x, y, w, h, k, st) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 50; g.shadowOffsetY = 20;
+  g.fillStyle = '#c6cad1'; rrect(g, -w / 2, -h / 2, w, h, 14); g.fill(); g.restore();
+  g.fillStyle = '#28386e'; rrect(g, -w / 2 + 8, -h / 2 + 8, w - 16, 48, 8); g.fill();
+  g.fillStyle = '#ffffff'; g.font = font(700, 26, 'Space Grotesk'); g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText('Upload a video', -w / 2 + 26, -h / 2 + 33);
+  for (let i = 0; i < 3; i++) { g.fillStyle = '#c6cad1'; rrect(g, w / 2 - 44 - i * 34, -h / 2 + 20, 24, 24, 4); g.fill(); }
+  g.fillStyle = '#ffffff'; rrect(g, -w / 2 + 16, -h / 2 + 68, w - 32, 42, 6); g.fill();
+  g.fillStyle = '#2a2f3a'; g.font = font(400, 31, 'VT323'); g.fillText('www.youtube.com', -w / 2 + 28, -h / 2 + 90);
+  const cx0 = -w / 2 + 16, cy0 = -h / 2 + 122, cw = w - 32, ch = h - 138;
+  g.fillStyle = '#f1f2f4'; g.fillRect(cx0, cy0, cw, ch);
+  const fx = cx0 + 36, fw = cw - 72;
+  g.fillStyle = '#28386e'; g.font = font(700, 28, 'Space Grotesk'); g.fillText('Title', fx, cy0 + 38);
+  g.fillStyle = '#ffffff'; rrect(g, fx, cy0 + 60, fw, 68, 10); g.fill(); g.strokeStyle = '#9aa3b2'; g.lineWidth = 3; g.stroke();
+  g.fillStyle = C.ink; g.font = font(700, 38, 'Space Grotesk'); g.fillText(st.text, fx + 22, cy0 + 96);
+  if (st.caret) g.fillRect(fx + 24 + g.measureText(st.text).width, cy0 + 75, 4, 40);
+  const by = cy0 + 152, pr = st.press;
+  g.fillStyle = pr > 0 ? '#1b2752' : '#28386e'; rrect(g, fx, by + 4 * pr, 230, 70, 12); g.fill();
+  g.fillStyle = '#ffffff'; g.font = font(700, 30, 'Space Grotesk'); g.letterSpacing = '4px'; g.textAlign = 'center';
+  g.fillText('UPLOAD', fx + 117, by + 37 + 4 * pr); g.letterSpacing = '0px'; g.textAlign = 'left';
+  const px = fx + 262, pw = fw - 262;
+  g.fillStyle = '#d5d9e0'; rrect(g, px, by + 14, pw, 26, 13); g.fill();
+  if (st.prog > 0) { g.fillStyle = C.gold1; rrect(g, px, by + 14, Math.max(26, pw * st.prog), 26, 13); g.fill(); }
+  if (st.started) {
+    g.fillStyle = st.prog >= 1 ? C.pine : '#4a5266'; g.font = font(700, 26, 'Space Grotesk');
+    g.fillText(st.prog >= 1 ? 'Done!' : `Uploading\u2026 ${Math.floor(st.prog * 100)}%`, px, by + 62);
+  }
+  if (st.card > 0) {
+    const vy = by + 100;
+    g.save(); g.translate(fx + fw / 2, vy + 95); g.scale(st.card, st.card); g.translate(-(fx + fw / 2), -(vy + 95));
+    g.fillStyle = '#ffffff'; rrect(g, fx, vy, fw, 190, 14); g.fill(); g.strokeStyle = '#c3c9d3'; g.lineWidth = 3; g.stroke();
+    g.drawImage(ZOO_LO, fx + 18, vy + 18, 205, 154);
+    g.fillStyle = 'rgba(0,0,0,0.8)'; rrect(g, fx + 149, vy + 134, 66, 32, 6); g.fill();
+    g.fillStyle = '#ffffff'; g.font = font(700, 22, 'Space Grotesk'); g.textAlign = 'center'; g.fillText('0:19', fx + 182, vy + 151);
+    g.textAlign = 'left';
+    g.fillStyle = C.ink; g.font = font(700, 40, 'Space Grotesk'); g.fillText(TITLE, fx + 250, vy + 72);
+    g.fillStyle = '#6b7385'; g.font = font(500, 30, 'Space Grotesk'); g.fillText('0 views', fx + 250, vy + 124);
+    g.restore();
+  }
+  g.restore();
+}
+function drawTumbleweed(g, x, y, r, rot) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  g.lineCap = 'round';
+  for (let i = 0; i < 14; i++) {
+    g.strokeStyle = i % 3 ? '#c9a66b' : '#9c7a45'; g.lineWidth = i % 3 ? 4 : 3;
+    g.beginPath(); g.ellipse(0, 0, r * (0.5 + 0.5 * hash(i)), r * (0.35 + 0.6 * hash(i + 9)), i * 0.45, 0, TAU); g.stroke();
+  }
+  g.restore();
+}
+function sUpload(g, lt, s) {
+  const p = uploadPlan(s), k = back(seg(lt, 0.05, 0.4));
+  renderZoo(ZOO_LO, 1.2, { person: true });
+  drawUploadPage(g, UP.x, UP.y, UP.w, UP.h, k, {
+    text: TITLE.slice(0, Math.floor(TITLE.length * seg(lt, p.type0, p.type1))),
+    caret: lt < p.press && Math.sin(lt * 9) > 0,
+    press: seg(lt, p.press, p.press + 0.06) * (1 - seg(lt, p.press + 0.14, p.press + 0.22)),
+    prog: ease(seg(lt, p.prog0, p.prog1)), started: lt >= p.prog0, card: back(seg(lt, p.card, p.card + 0.35)),
+  });
+  drawBadge(g, UP.x + UP.w / 2 - 36, UP.y - UP.h / 2 + 8, 'NEW!', back(seg(lt, p.tNew - 0.05, p.tNew + 0.3)) * k, 32);
+  const tw = seg(lt, p.tAlmost - 0.25, p.tAlmost + 2.0);      // nobody here yet
+  if (tw > 0 && tw < 1) {
+    const x = lerp(-90, 1170, tw), bounce = Math.abs(Math.sin(tw * 9)) * 34;
+    for (let n = 1; n < 3; n++) {                              // a puff of dust each time it lands
+      const tc = n * Math.PI / 9, age = (tw - tc) * 2.2;
+      if (age <= 0 || age >= 1) continue;
+      g.fillStyle = `rgba(216,185,140,${0.3 * (1 - age)})`;
+      g.beginPath(); g.ellipse(lerp(-90, 1170, tc), 1278, 20 + 44 * age, 7 + 9 * age, 0, 0, TAU); g.fill();
+    }
+    drawTumbleweed(g, x, 1236 - bounce, 46, x / 46);
+  }
+}
+
+// 6. A year and a half later, Google buys YouTube for $1.65 billion.
+function soldPlan(s) {
+  return { dot0: 0.15, dot1: s.P(1) - 0.15, odo0: s.Wf('for') - 0.1, odo1: s.Wf('billion') + 0.1 };
+}
+function sSold(g, lt, s) {
+  const p = soldPlan(s);
+  const tk = easeOut(seg(lt, 0, 0.4)), d = ease(seg(lt, p.dot0, p.dot1));
+  const X0 = 250, X1 = 830, Y = 470;
+  g.save(); g.globalAlpha = tk; g.lineCap = 'round';
+  g.strokeStyle = 'rgba(244,233,208,0.25)'; g.lineWidth = 8; g.beginPath(); g.moveTo(X0, Y); g.lineTo(X1, Y); g.stroke();
+  g.strokeStyle = C.gold0; g.beginPath(); g.moveTo(X0, Y); g.lineTo(lerp(X0, X1, d), Y); g.stroke();
+  for (const [x, label, on] of [[X0, 'APR 2005', true], [X1, 'OCT 2006', d >= 1]]) {
+    g.fillStyle = on ? C.gold0 : 'rgba(244,233,208,0.4)'; g.beginPath(); g.arc(x, Y, 14, 0, TAU); g.fill();
+    g.font = font(700, 36, 'Space Grotesk'); g.letterSpacing = '4px'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = on ? C.cream : 'rgba(244,233,208,0.5)'; g.fillText(label, x + 2, Y + 56); g.letterSpacing = '0px';
+  }
+  g.fillStyle = '#ffffff'; g.shadowColor = 'rgba(248,220,147,0.9)'; g.shadowBlur = 20;
+  g.beginPath(); g.arc(lerp(X0, X1, d), Y, 18, 0, TAU); g.fill();
+  g.restore();
+  const words = [['GOOGLE', C.cyan, 'google'], ['BUYS', C.cream, 'buys'], ['YOUTUBE', C.cyan, 'youtube']];
+  g.save(); g.font = font(700, 70, 'Space Grotesk'); g.letterSpacing = '4px'; g.textBaseline = 'middle'; g.textAlign = 'center';
+  const ws = words.map(([w]) => g.measureText(w).width), gapW = 30;
+  let x = 540 - (ws.reduce((a, b) => a + b, 0) + gapW * 2) / 2;
+  words.forEach(([w, col, key], i) => {
+    const t = s.Wf(key), k = back(seg(lt, t - 0.08, t + 0.22));
+    if (k > 0) { g.save(); g.translate(x + ws[i] / 2, 690); g.scale(k, k); g.fillStyle = col; g.fillText(w, 2, 4); g.restore(); }
+    x += ws[i] + gapW;
+  });
+  g.letterSpacing = '0px'; g.restore();
+  const ok = easeOut(seg(lt, p.odo0 - 0.3, p.odo0));
+  if (ok > 0) {
+    g.save(); g.globalAlpha = ok; g.translate(0, 30 * (1 - ok));
+    drawOdometer(g, 540, 885, '$1,650,000,000', seg(lt, p.odo0, p.odo1), { w: 66, h: 112, gap: 6, cw: 28 });
+    g.restore();
+  }
+  drawPill(g, 540, 1050, 'PAID IN STOCK', back(seg(lt, p.odo1 + 0.15, p.odo1 + 0.45)));
+  const sk = seg(lt, p.odo1, p.odo1 + 1.0);
+  if (sk > 0 && sk < 1) for (let i = 0; i < 8; i++) {
+    const a = i / 8 * TAU + 0.3, r = 420 + 70 * sk;
+    sparkle(g, 540 + Math.cos(a) * r, 885 + Math.sin(a) * r * 0.36, 18 * Math.sin(Math.PI * sk), C.gold0);
+  }
+}
+
+// 7. And those 19 seconds? They've been watched more than 350 million times.
+const PV = { x: 540, y: 700, w: 560, h: 420 };
+function viewsPlan(s) { return { t19: s.Wf('19'), tW: s.Wf('watched'), tM: s.Wf('million'), tT: s.Wf('times') }; }
+function sViews(g, lt, s) {
+  const p = viewsPlan(s);
+  renderZoo(ZOO_LO, s.t0 + lt, { person: true });
+  // it plays, then replays faster and faster as the views pile up
+  let ph = 0;
+  for (let i = 0, n = 48; i < n; i++) {
+    const u = lt * (i + 0.5) / n;
+    ph += (1 / 19 + 1.4 * ease(seg(u, p.tW, p.tM))) * lt / n;
+  }
+  const dk = seg(lt, p.tW - 0.2, p.tM);
+  if (dk > 0) {                         // viewers arriving from everywhere
+    for (let i = 0; i < 70; i++) {
+      if (hash(i + 70) > dk * 1.15) continue;
+      const a = hash(i) * TAU, R0 = 720 + 220 * hash(i + 3), u = (lt * (0.45 + 0.5 * hash(i + 5)) + hash(i + 8)) % 1;
+      const x = PV.x + Math.cos(a) * R0 * (1 - u), y = PV.y + Math.sin(a) * R0 * (1 - u) * 1.25;
+      g.fillStyle = `rgba(255,207,107,${0.85 * Math.sin(Math.PI * u)})`; g.beginPath(); g.arc(x, y, 7, 0, TAU); g.fill();
+    }
+  }
+  const pk = back(seg(lt, 0.05, 0.45));
+  g.save(); g.translate(PV.x, PV.y); g.scale(pk, pk); g.translate(-PV.x, -PV.y);
+  const info = drawPlayer(g, PV.x, PV.y, PV.w, PV.h, (g2, x, y, w, h) => g2.drawImage(ZOO_LO, x, y, w, h),
+    { prog: ph % 1, playing: true, hi: seg(lt, p.t19 - 0.1, p.t19 + 0.2) });
+  g.restore();
+  if (pk >= 1) ringAround(g, info.tx, info.ty, info.tw / 2 + 28, 34, seg(lt, p.t19 - 0.12, p.t19 + 0.35), 1 - seg(lt, p.tW - 0.3, p.tW));
+  const vk = easeOut(seg(lt, p.tW - 0.35, p.tW));
+  if (vk > 0) {
+    g.save(); g.globalAlpha = vk; g.translate(0, 30 * (1 - vk));
+    g.font = font(700, 38, 'Space Grotesk'); g.letterSpacing = '12px'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = C.cyan; g.fillText('VIEWS', 546, 1052); g.letterSpacing = '0px';
+    drawOdometer(g, 540, 1140, '350,000,000+', seg(lt, p.tW - 0.1, p.tM + 0.3), { w: 66, h: 112, gap: 6, cw: 28 });
+    g.restore();
+  }
+  const sk = seg(lt, p.tT, p.tT + 1.0);
+  if (sk > 0 && sk < 1) for (let i = 0; i < 8; i++) {
+    const a = i / 8 * TAU + 0.6, r = 400 + 60 * sk;
+    sparkle(g, 540 + Math.cos(a) * r, 1140 + Math.sin(a) * r * 0.3, 16 * Math.sin(Math.PI * sk), C.gold0);
+  }
+}
+
+// 8. This is TechQissa. Stories behind the technology we use every day.
+const TRACES = [[[0, 45], [0, -148]], [[-80, 30], [-80, -60], [-158, -138]], [[80, 30], [80, -60], [158, -138]]];
+const NODES = [[0, -176, 25], [-178, -158, 23], [178, -158, 23]];
+function drawMarkAnim(g, cx, cy, s, pb, pt, pn, lt) {
+  g.save(); g.translate(cx, cy); g.scale(s, s);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  const page = (side, dy, grow) => {
+    g.beginPath();
+    g.moveTo(0, 40 + dy);
+    g.quadraticCurveTo(-100 * side, -5 + dy, -(215 + grow) * side, 20 + dy);
+    g.lineTo(-(215 + grow) * side, 165 + dy + grow);
+    g.quadraticCurveTo(-100 * side, 140 + dy + grow, 0, 190 + dy + grow);
+    g.closePath();
+  };
+  if (pb > 0) {
+    g.save(); g.globalAlpha *= clamp(pb);
+    g.translate(0, 110); g.scale(0.8 + 0.2 * pb, 0.8 + 0.2 * pb); g.translate(0, -110);
+    for (const side of [1, -1]) { page(side, 16, 8); g.fillStyle = '#9a6a24'; g.fill(); }
+    const pg = gold(g, -10, 200);
+    for (const side of [1, -1]) {
+      page(side, 0, 0); g.fillStyle = pg; g.fill();
+      g.strokeStyle = 'rgba(10,20,36,0.3)'; g.lineWidth = 7;
+      for (let k = 0; k < 3; k++) {
+        g.beginPath(); g.moveTo(-30 * side, 70 + 30 * k);
+        g.quadraticCurveTo(-105 * side, 36 + 30 * k, -188 * side, 56 + 30 * k); g.stroke();
+      }
+    }
+    g.strokeStyle = 'rgba(90,60,20,0.6)'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(0, 42); g.lineTo(0, 188); g.stroke();
+    g.restore();
+  }
+  if (pt > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 13;
+    TRACES.forEach(tr => partialLine(g, tr, pt));
+    g.restore();
+  }
+  if (pn > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 10;
+    for (const [x, y, r] of NODES) { g.beginPath(); g.arc(x, y, r * pn, 0, TAU); g.fillStyle = C.navy; g.fill(); g.stroke(); }
+    g.restore();
+    for (const [x, y] of NODES) { g.beginPath(); g.arc(x, y, 8 * pn, 0, TAU); g.fillStyle = C.cyan; g.fill(); }
+    sparkle(g, -100, -222, 22 * pn * (0.8 + 0.2 * Math.sin(lt * 3)), C.gold0);
+    sparkle(g, 112, -250, 15 * pn * (0.8 + 0.2 * Math.sin(lt * 3 + 2)), C.gold0);
+  }
+  g.restore();
+}
+function sOutro(g, lt, s) {
+  const gl = easeOut(seg(lt, 0, 1));
+  const hg = g.createRadialGradient(540, 690, 40, 540, 690, 600);
+  hg.addColorStop(0, `rgba(98,214,232,${0.13 * gl})`); hg.addColorStop(1, 'rgba(98,214,232,0)');
+  g.fillStyle = hg; g.fillRect(0, 0, W, H);
+  drawMarkAnim(g, 540, 690, 1.1, easeOut(seg(lt, 0, 0.5)), ease(seg(lt, 0.35, 1.0)), back(seg(lt, 0.9, 1.25)), lt);
+  const tq = s.Wf('techqissa'), kw = easeOut(seg(lt, tq - 0.25, tq + 0.35));
+  if (kw > 0) {
+    g.save(); g.globalAlpha = kw; g.translate(0, 30 * (1 - kw));
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    g.font = font(700, 132, 'Space Grotesk'); const tw = g.measureText('Tech').width;
+    g.font = font(700, 136, 'Playfair Display'); const qw = g.measureText('Qissa').width;
+    const x0 = 540 - (tw + 8 + qw) / 2, base = 1150;
+    g.font = font(700, 132, 'Space Grotesk');
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.45)'; g.shadowBlur = 26; g.fillStyle = C.cyan; g.fillText('Tech', x0, base); g.restore();
+    g.font = font(700, 136, 'Playfair Display'); g.fillStyle = gold(g, base - 105, base + 15);
+    g.fillText('Qissa', x0 + tw + 8, base);
+    g.strokeStyle = 'rgba(212,168,79,0.7)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(540 - 120 * kw, base + 38); g.lineTo(540 + 120 * kw, base + 38); g.stroke();
+    g.restore();
+  }
+  const words = s.line.phrases[1].idx.map(i => s.line.words[i]);
+  g.save(); g.font = font(500, 48, 'Space Grotesk'); g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width;
+  [words.slice(0, 4), words.slice(4)].forEach((row, ri) => {
+    const txt = row.map(w => w.w.replace(/\.$/, '')), widths = txt.map(t => g.measureText(t).width);
+    let x = 540 - (widths.reduce((a, b) => a + b, 0) + sp * (row.length - 1)) / 2;
+    row.forEach((w, i) => {
+      const a = easeOut(seg(lt, w.t0 - s.t0 - 0.05, w.t0 - s.t0 + 0.25));
+      g.globalAlpha = a; g.fillStyle = 'rgba(244,233,208,0.92)';
+      g.fillText(txt[i], x, 1258 + ri * 66 + 12 * (1 - a));
+      x += widths[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// split: how many words each caption chunk holds, so names and phrases stay together
+const CFG = {
+  hook: { draw: sHook, cap: true, split: [3, 3, 2, 3, 3, 2] },
+  date: { draw: sDate, cap: false, tr: 'fade' },                  // the flaps and the label say it
+  zoo: { draw: sZoo, cap: true, tr: 'fade', split: [2, 3, 2, 3, 4] },
+  trunks: { draw: sTrunks, cap: true, tr: 'fade', split: [3, 3, 1, 1, 3] },
+  upload: { draw: sUpload, cap: true, tr: 'fade', split: [3, 4, 3, 3, 1, 2, 3] },
+  sold: { draw: sSold, cap: true, tr: 'flash', flash: '255,236,190', split: [3, 3, 3, 3] },
+  views: { draw: sViews, cap: true, tr: 'fade', split: [2, 2, 2, 3, 3] },
+  outro: { draw: sOutro, cap: false, tr: 'fade' },
+};
+SCN.forEach(s => { s.cfg = CFG[s.id]; });
+
+// ---------- captions ----------
+const SMALL = new Set(['a', 'an', 'the', 'of', 'on', 'in', 'is', 'with', 'and', 'to', 'into', 'this', 'every', 'for']);
+function buildChunks(s) {
+  const words = s.line.words;
+  let out = [];
+  if (s.cfg.split) {
+    let i = 0;
+    for (const n of s.cfg.split) { out.push(words.slice(i, i + n).map((_, k) => i + k)); i += n; }
+    if (i !== words.length) throw new Error('caption split does not cover ' + s.id);
+  } else {
+    s.line.phrases.forEach(ph => {
+      let cur = [];
+      ph.idx.forEach(i => {
+        const len = cur.reduce((a, j) => a + words[j].w.length + 1, 0) + words[i].w.length;
+        if (cur.length && (cur.length >= 3 || len > 17)) {
+          const moved = [];
+          while (cur.length > 1 && SMALL.has(norm(words[cur[cur.length - 1]].w))) moved.unshift(cur.pop());
+          out.push(cur); cur = moved;
+        }
+        cur.push(i);
+      });
+      if (cur.length) out.push(cur);
+    });
+  }
+  return out.map(idx => ({ idx, t0: words[idx[0]].t0 - 0.06 })).map((c, n, arr) => {
+    const last = words[c.idx[c.idx.length - 1]];
+    c.t1 = n < arr.length - 1 ? Math.min(arr[n + 1].t0, last.t1 + 0.6) : last.t1 + 0.45;
+    c.gap = n === arr.length - 1 || arr[n + 1].t0 > c.t1 + 1e-6;
+    return c;
+  });
+}
+SCN.forEach(s => { s.chunks = s.cfg.cap ? buildChunks(s) : []; });
+function drawCaptions(g, t) {
+  for (const s of SCN) for (const c of s.chunks) if (t >= c.t0 && t < c.t1) drawChunk(g, s, c, t);
+}
+function drawChunk(g, s, c, t) {
+  const words = c.idx.map(i => s.line.words[i]);
+  g.save();
+  g.font = font(700, 74, 'Space Grotesk'); g.textBaseline = 'middle'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width, ws = words.map(w => g.measureText(w.w).width);
+  const total = ws.reduce((a, b) => a + b, 0) + sp * (words.length - 1);
+  let lines = [words.map((w, i) => i)];
+  if (total > 860 && words.length > 1) {
+    let best = 1, diff = Infinity;
+    for (let k = 1; k < words.length; k++) {
+      const a = ws.slice(0, k).reduce((x, y) => x + y, 0), b = total - a - sp;
+      if (Math.abs(a - b) < diff) { diff = Math.abs(a - b); best = k; }
+    }
+    lines = [lines[0].slice(0, best), lines[0].slice(best)];
+  }
+  const pop = 0.9 + 0.1 * back(seg(t, c.t0, c.t0 + 0.18));
+  g.globalAlpha = easeOut(seg(t, c.t0, c.t0 + 0.1)) * (c.gap ? 1 - seg(t, c.t1 - 0.08, c.t1) : 1);
+  g.translate(540, 1330); g.scale(pop, pop);
+  lines.forEach((ln, li) => {
+    const lw = ln.reduce((a, i) => a + ws[i], 0) + sp * (ln.length - 1);
+    let x = -lw / 2;
+    const y = (li - (lines.length - 1) / 2) * 90;
+    ln.forEach(i => {
+      const w = words[i], next = i < words.length - 1 ? words[i + 1].t0 : w.t1 + 0.3;
+      g.lineJoin = 'round'; g.lineWidth = 14; g.strokeStyle = 'rgba(4,9,18,0.92)';
+      g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 16; g.strokeText(w.w, x, y);
+      g.shadowBlur = 0;
+      g.fillStyle = t >= w.t0 && t < next ? C.gold0 : '#ffffff'; g.fillText(w.w, x, y);
+      x += ws[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// ---------- title: big over the first scene, then a header ----------
+function drawTitle(g, t) {
+  const k = ease(seg(t, S.date.t0 - 0.35, S.date.t0 + 0.5)), out = 1 - seg(t, S.outro.t0 - 0.2, S.outro.t0 + 0.3);
+  if (out <= 0) return;
+  const sc = lerp(1, 0.4, k);
+  g.save(); g.globalAlpha = out; g.translate(540, lerp(470, 226, k)); g.scale(sc, sc);
+  if (k > 0) {           // a dark badge that grows in as the title settles into the header
+    g.save(); g.globalAlpha = out * k;
+    g.fillStyle = 'rgba(7,14,28,0.9)'; rrect(g, -525, -205, 1050, 335, 75); g.fill();
+    g.strokeStyle = 'rgba(248,220,147,0.32)'; g.lineWidth = 5; g.stroke();
+    g.restore();
+  }
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.font = font(700, 50, 'Space Grotesk'); g.letterSpacing = '16px';
+  g.fillStyle = C.cyan; g.fillText('THE FIRST', 8, -112);
+  g.letterSpacing = '0px';
+  let size = 150; g.font = font(700, size, 'Playfair Display');
+  while (g.measureText('YouTube Video').width > 940 && size > 60) { size -= 4; g.font = font(700, size, 'Playfair Display'); }
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 24; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -80, 30); g.fillText('YouTube Video', 0, 40);
+  g.restore();
+}
+
+// ---------- compositing ----------
+const LA = newLayer(), LB = newLayer(), XF = 0.4;
+function renderScene(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(BG, 0, 0);
+  drawDust(ctx, t);
+  const active = [];
+  SCN.forEach((s, i) => {
+    const fin = i > 0 && s.cfg.tr === 'fade' ? XF / 2 : 0;
+    const fout = i < SCN.length - 1 && SCN[i + 1].cfg.tr === 'fade' ? XF / 2 : 0;
+    if (t < s.t0 - fin || t >= s.t1 + fout) return;
+    let a = 1;
+    if (fin && t < s.t0 + fin) a = Math.min(a, ease((t - s.t0 + fin) / (2 * fin)));
+    if (fout && t > s.t1 - fout) a = Math.min(a, 1 - ease((t - s.t1 + fout) / (2 * fout)));
+    active.push([s, a]);
+  });
+  active.forEach(([s, a], n) => {
+    const L = n === 0 ? LA : LB, g = L.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, W, H);
+    g.save(); s.cfg.draw(g, t - s.t0, s); g.restore();
+    ctx.globalAlpha = a; ctx.drawImage(L, 0, 0); ctx.globalAlpha = 1;
+  });
+  drawTitle(ctx, t);
+  ctx.drawImage(VIG, 0, 0);
+  drawCaptions(ctx, t);
+  for (const s of SCN) {
+    if (s.cfg.tr === 'flash' && t >= s.t0 && t < s.t0 + 0.4) {
+      ctx.fillStyle = `rgba(${s.cfg.flash || '255,246,225'},${0.8 * (1 - seg(t, s.t0, s.t0 + 0.4))})`; ctx.fillRect(0, 0, W, H);
+    }
+  }
+  const end = seg(t, DURATION - 0.7, DURATION);
+  if (end > 0) { ctx.globalAlpha = end; ctx.drawImage(BG, 0, 0); ctx.globalAlpha = 1; }
+}
+
+// ---------- sound cues (audio/mix.py turns these into the soundtrack) ----------
+function sfxEvents() {
+  const ev = [];
+  const at = (s, lt, k, extra) => ev.push(Object.assign({ t: +(s.t0 + lt).toFixed(3), k }, extra || {}));
+  const odoTicks = (s, k0, k1, n) => { for (let i = 0; i < n; i++) at(s, k0 + (k1 - k0) * odoSettle(n, i), 'bid', { v: i * 2 }); };
+  const Hk = S.hook, D = S.date, Z = S.zoo, Tr = S.trunks, U = S.upload, Sd = S.sold, V = S.views, O = S.outro;
+  const hp = hookPlan(Hk);
+  at(Hk, 0.08, 'pop');
+  at(Hk, Hk.Wf('first') - 0.05, 'pop', { v: 3 });
+  at(Hk, Hk.Wf('19') - 0.06, 'ding');
+  at(Hk, Hk.Wf('long') - 0.05, 'zipup');
+  at(Hk, hp.press, 'click');
+  at(Hk, hp.play + 0.3, 'trumpet');
+  at(Hk, hp.play, 'birds', { d: +(Hk.L - hp.play + 0.4).toFixed(3) });
+  at(D, 0.05, 'birds', { d: +(D.L + 0.3).toFixed(3), v: 1 });
+  at(D, D.Wf('april') - 0.08, 'pop', { v: 1 });
+  [0, 1, 2, 3].forEach(i => at(D, D.Wf('2005') - 0.12 + i * 0.09, 'flap', { v: i }));
+  const zp = zooPlan(Z);
+  at(Z, Z.W(0) - 0.12, 'pop');
+  at(Z, Z.W(0) + 0.08, 'blip', { v: 3 });
+  at(Z, Z.Wf('three') - 0.18, 'pop', { v: 1 });
+  at(Z, Z.Wf('three') - 0.06, 'pop', { v: 2 });
+  at(Z, zp.shift, 'whoosh', { d: 0.5, v: 3 });
+  at(Z, zp.rec, 'rec');
+  at(Z, zp.shift + 0.2, 'birds', { d: +(Z.L - zp.shift + 0.2).toFixed(3), v: 2 });
+  at(Z, Z.Wf('san') - 0.08, 'pop', { v: 2 });
+  at(Tr, Tr.Wf('news') - 0.25, 'news');
+  [6, 7, 8].forEach((w, i) => at(Tr, Tr.W(w) - 0.04, 'stretch', { v: i }));
+  at(Tr, Tr.Wf('trunks') + 0.2, 'trumpet', { v: 1 });
+  at(Tr, Tr.Wf('trunks') + 0.05, 'shimmer', { v: 1 });
+  const up = uploadPlan(U);
+  at(U, 0.08, 'pop', { v: 1 });
+  for (let i = 0; i < TITLE.length; i++) if (TITLE[i] !== ' ') at(U, up.type0 + (up.type1 - up.type0) * i / TITLE.length, 'kbd', { v: i });
+  at(U, up.press, 'click');
+  for (let lt = up.prog0 + 0.08, k = 0; lt < up.prog1 - 0.05; lt += 0.14, k++) at(U, lt, 'blip', { v: k % 7 });
+  at(U, up.prog1, 'ding', { v: 1 });
+  at(U, up.card - 0.02, 'pop');
+  at(U, up.tNew - 0.05, 'pop', { v: 3 });
+  at(U, up.tAlmost - 0.3, 'wind', { d: 2.2 });
+  at(U, up.tAlmost - 0.1, 'crickets', { d: 1.9 });
+  const sp = soldPlan(Sd);
+  at(Sd, sp.dot0, 'whoosh', { d: +(sp.dot1 - sp.dot0).toFixed(3), v: 6 });
+  at(Sd, sp.dot1, 'ding');
+  ['google', 'buys', 'youtube'].forEach((w, i) => at(Sd, Sd.Wf(w) - 0.08, 'pop', { v: i }));
+  odoTicks(Sd, sp.odo0, sp.odo1, 10);
+  at(Sd, sp.odo1 + 0.05, 'kaching');
+  at(Sd, sp.odo1 + 0.1, 'shimmer', { v: 3 });
+  const vp = viewsPlan(V);
+  at(V, 0.08, 'pop', { v: 2 });
+  at(V, vp.t19 - 0.06, 'ding');
+  for (let i = 0; i < 9; i++) at(V, vp.tW + i * 0.2, 'ping', { v: i });
+  odoTicks(V, vp.tW - 0.1, vp.tM + 0.3, 9);
+  at(V, vp.tM - 0.4, 'swell', { d: 0.6 });
+  at(V, vp.tT, 'shimmer', { v: 2 });
+  at(O, 0.05, 'chime');
+  at(O, 1.0, 'shimmer', { v: 2 });
+  return ev.sort((a, b) => a.t - b.t);
+}
+function musicCues() {
+  const Hk = S.hook, Z = S.zoo, Tr = S.trunks, U = S.upload, Sd = S.sold, V = S.views;
+  return [[0, 'Cmaj7'], [Hk.t0 + Hk.P(1), 'G7'], [S.date.t0, 'Am7'], [Z.t0, 'Fmaj7'], [Z.t0 + Z.P(2), 'G7'],
+    [Tr.t0, 'Cmaj7'], [Tr.t0 + Tr.P(1), 'Fmaj7'], [U.t0, 'Dm7'], [U.t0 + U.P(1), 'G7'], [Sd.t0, 'Am7'], [Sd.t0 + Sd.P(1), 'Fmaj7'],
+    [V.t0, 'Dm7'], [V.t0 + V.P(1), 'G7'], [S.outro.t0, 'Cmaj7']]
+    .map(([t, chord]) => ({ t: +t.toFixed(3), chord }));
+}
+
+window.DURATION = DURATION;
+window.renderFrame = t => { renderScene(t); return cv.toDataURL('image/png'); };
+window.cues = () => ({ duration: DURATION, events: sfxEvents(), music: musicCues() });
+window.ready = (async () => {
+  await Promise.all([
+    document.fonts.load(font(500, 40, 'Space Grotesk'), 'Stories'),
+    document.fonts.load(font(700, 40, 'Space Grotesk'), 'THE FIRST'),
+    document.fonts.load(font(700, 40, 'Playfair Display'), 'YouTube Video 2005'),
+    document.fonts.load(font(400, 40, 'VT323'), 'REC 00:00:01'),
+  ]);
+  buildBackground();
+})();
+
+if (!RENDER) {        // live preview: loops silently; click to play from the start with sound
+  const audio = new Audio('audio/mix.wav');
+  audio.onerror = () => { if (!audio.src.endsWith('narration.wav')) audio.src = 'audio/narration.wav'; };
+  const start = performance.now();
+  cv.addEventListener('click', () => { if (audio.paused) { audio.currentTime = 0; audio.play(); } else audio.pause(); });
+  const loop = () => {
+    renderScene(audio.paused ? ((performance.now() - start) / 1000) % DURATION : audio.currentTime);
+    requestAnimationFrame(loop);
+  };
+  window.ready.then(loop);
+}
+</script>
+</body>
+</html>
