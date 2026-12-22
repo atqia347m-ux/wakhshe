@@ -1,0 +1,1161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The first computer mouse</title>
+<style>
+  @font-face { font-family: "Space Grotesk"; font-weight: 500; src: url(fonts/SpaceGrotesk-Medium.woff2) format("woff2"); }
+  @font-face { font-family: "Space Grotesk"; font-weight: 700; src: url(fonts/SpaceGrotesk-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "Playfair Display"; font-weight: 700; src: url(fonts/PlayfairDisplay-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "VT323"; font-weight: 400; src: url(fonts/VT323-Regular.woff2) format("woff2"); }
+  html, body { margin: 0; height: 100%; background: #05090f; }
+  body { display: grid; place-items: center; }
+  canvas { max-height: 100vh; max-width: 100vw; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="timings.js"></script>
+<script>
+// TechQissa, episode 5: "The first computer mouse". A 1080x1920 YouTube Short.
+// Each frame is a pure function of time, so the page plays live or renders frame by frame.
+'use strict';
+const W = 1080, H = 1920, DURATION = Math.ceil(TIMINGS.duration * 10) / 10;
+const RENDER = new URLSearchParams(location.search).has('render');
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const C = {
+  gold0: '#f8dc93', gold1: '#d49a3a', cyan: '#62d6e8', cream: '#f4e9d0', red: '#ff5a5a',
+  amber: '#ffcf6b', ink: '#1e2a40', navy: '#0a1424', phos: '#8dffb0', lcdInk: '#1c2a12', pine: '#2f8f5b',
+};
+const TAU = Math.PI * 2;
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = x => (x = clamp(x), x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const easeOut = x => 1 - Math.pow(1 - clamp(x), 3);
+const back = x => { x = clamp(x); const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+function rng(a) {
+  return () => {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const font = (w, s, f) => `${w} ${s}px "${f}"`;
+function gold(g, y0, y1) {
+  const gr = g.createLinearGradient(0, y0, 0, y1);
+  gr.addColorStop(0, C.gold0); gr.addColorStop(1, C.gold1);
+  return gr;
+}
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function newLayer() { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }
+function sparkle(g, x, y, r, color) {
+  if (r <= 0) return;
+  g.beginPath(); g.moveTo(x, y - r);
+  g.quadraticCurveTo(x, y, x + r, y); g.quadraticCurveTo(x, y, x, y + r);
+  g.quadraticCurveTo(x, y, x - r, y); g.quadraticCurveTo(x, y, x, y - r);
+  g.fillStyle = color; g.fill();
+}
+function checkMark(g, x, y, s, color, lw) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = color; g.lineWidth = lw / s; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-0.36, 0.02); g.lineTo(-0.11, 0.27); g.lineTo(0.38, -0.28); g.stroke();
+  g.restore();
+}
+function partialLine(g, pts, f) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let left = total * clamp(f);
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length && left > 0; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], d = Math.hypot(x1 - x0, y1 - y0), u = Math.min(1, left / d);
+    g.lineTo(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u); left -= d;
+  }
+  g.stroke();
+}
+function drawPill(g, x, y, text, k, color = C.gold0) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.font = font(700, 34, 'Space Grotesk'); g.letterSpacing = '4px';
+  const w = g.measureText(text).width + 56;
+  g.fillStyle = 'rgba(8,16,30,0.92)'; rrect(g, -w / 2, -36, w, 72, 36); g.fill();
+  g.strokeStyle = color; g.lineWidth = 3; g.stroke();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 2, 3);
+  g.restore();
+}
+// a speech bubble centred on the origin, with its tail at the bottom left (side -1) or right (1)
+function bubblePath(g, w, h, r, side, tail = 1) {
+  const x0 = -w / 2, y0 = -h / 2, x1 = w / 2, y1 = h / 2, tw = 36 * tail, td = 62 * tail;
+  const bx = side * (w / 2 - r - tw);
+  g.beginPath();
+  g.moveTo(x0 + r, y0);
+  g.arcTo(x1, y0, x1, y1, r);
+  g.arcTo(x1, y1, x0, y1, r);
+  g.lineTo(bx + tw, y1); g.lineTo(bx + side * tw * 1.2, y1 + td); g.lineTo(bx - tw, y1);
+  g.arcTo(x0, y1, x0, y0, r);
+  g.arcTo(x0, y0, x1, y0, r);
+  g.closePath();
+}
+function drawEnvelope(g, x, y, s, color, a = 1) {
+  if (a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  rrect(g, -45, -30, 90, 60, 9); g.fillStyle = color; g.fill();
+  g.strokeStyle = 'rgba(10,20,36,0.6)'; g.lineWidth = 5; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-39, -23); g.lineTo(0, 7); g.lineTo(39, -23); g.stroke();
+  g.restore();
+}
+function drawPin(g, x, y, s, color) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = color; g.beginPath();
+  g.moveTo(0, 30); g.bezierCurveTo(-8, 18, -24, 4, -24, -10); g.arc(0, -10, 24, Math.PI, 0); g.bezierCurveTo(24, 4, 8, 18, 0, 30);
+  g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.92)'; g.beginPath(); g.arc(0, -10, 9, 0, TAU); g.fill();
+  g.restore();
+}
+
+// ---------- when things are said ----------
+// Each narrated line is split into phrases at its punctuation. Phrase edges snap to the pauses
+// that audio/align.py found in the voice; words share a phrase in proportion to their length.
+const IDS = ['hook', 'build', 'name', 'demo', 'payoff', 'outro'];
+function wordWeight(w) {
+  const core = w.replace(/[^A-Za-z0-9#]/g, '');
+  const digits = core.replace(/\D/g, '').length;   // numbers are read out in full
+  return (digits ? digits * 3 + 3 : 0) + (core.length - digits) + 1.5;
+}
+function buildLine(s) {
+  const words = s.caption.split(/\s+/);
+  const groups = [[]];
+  words.forEach((w, i) => {
+    groups[groups.length - 1].push(i);
+    if (i < words.length - 1 && /[,.:;!?…]["”’]?$/.test(w)) groups.push([]);
+  });
+  const gw = groups.map(p => p.reduce((a, i) => a + wordWeight(words[i]), 0));
+  const GAP = 4, total = gw.reduce((a, b) => a + b, 0) + GAP * (groups.length - 1);
+  const span = s.end - s.start, pauses = s.pauses || [];
+  const bounds = [];
+  let from = s.start, cum = 0, used = -1;
+  groups.forEach((p, k) => {
+    cum += gw[k];
+    if (k === groups.length - 1) { bounds.push([from, s.end]); return; }
+    const expect = s.start + span * (cum + GAP * k + GAP / 2) / total;
+    let best = -1, score = Infinity;
+    pauses.forEach(([a, b], j) => {
+      const d = Math.abs((a + b) / 2 - expect), sc = d - 0.6 * (b - a);
+      if (j > used && d < 0.9 && sc < score) { score = sc; best = j; }
+    });
+    if (best >= 0) { bounds.push([from, pauses[best][0]]); from = pauses[best][1]; used = best; }
+    else { bounds.push([from, expect - 0.08]); from = expect + 0.08; }
+  });
+  const out = [];
+  groups.forEach((p, k) => {
+    const [a, b] = bounds[k], sw = p.reduce((x, i) => x + wordWeight(words[i]), 0);
+    let acc = 0;
+    p.forEach(i => {
+      const t0 = a + (b - a) * acc / sw;
+      acc += wordWeight(words[i]);
+      out[i] = { w: words[i], t0, t1: a + (b - a) * acc / sw, ph: k };
+    });
+  });
+  return { words: out, phrases: bounds.map(([a, b], k) => ({ t0: a, t1: b, idx: groups[k] })) };
+}
+const norm = w => w.toLowerCase().replace(/[^a-z0-9#]/g, '');
+// Word times measured from the voice where it runs words together (none needed yet).
+const WORDFIX = {};
+function fixLine(id, line) {
+  for (const [i, [a, b]] of Object.entries(WORDFIX[id] || {})) Object.assign(line.words[i], { t0: a, t1: b });
+  line.phrases.forEach(ph => {
+    ph.t0 = Math.min(...ph.idx.map(i => line.words[i].t0)); ph.t1 = Math.max(...ph.idx.map(i => line.words[i].t1));
+  });
+  return line;
+}
+const SCN = IDS.map((id, i) => {
+  const sg = TIMINGS.segments[i];
+  if (sg.id !== id) throw new Error('timings out of order: ' + sg.id);
+  return { id, seg: sg, line: fixLine(id, buildLine(sg)), t0: i === 0 ? 0 : sg.start - 0.22 };
+});
+SCN.forEach((s, i) => {
+  s.t1 = i < SCN.length - 1 ? SCN[i + 1].t0 : DURATION;
+  s.L = s.t1 - s.t0;
+  // the scene's own line, in scene-local seconds
+  s.P = k => s.line.phrases[k].t0 - s.t0;
+  s.PE = k => s.line.phrases[k].t1 - s.t0;
+  s.W = k => s.line.words[k].t0 - s.t0;
+  s.Wf = word => {
+    const i = s.line.words.findIndex(w => norm(w.w) === word);
+    if (i < 0) throw new Error(`no "${word}" in ${s.id}`);
+    return s.W(i);
+  };
+});
+const S = Object.fromEntries(SCN.map(s => [s.id, s]));
+
+// ---------- background, dust, vignette ----------
+const BG = newLayer(), VIG = newLayer(), GRAIN = document.createElement('canvas');
+function buildBackground() {
+  const g = BG.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#173159'); gr.addColorStop(0.5, '#0f2244'); gr.addColorStop(1, '#091428');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  const rnd = rng(11);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (let i = 0; i < 40; i++) {           // faint circuit traces at the edges
+    const left = i % 2 === 0, dir = left ? 1 : -1;
+    let x = left ? rnd() * 150 : W - rnd() * 150, y = 120 + rnd() * (H - 240);
+    g.strokeStyle = `rgba(98,214,232,${0.04 + rnd() * 0.06})`; g.lineWidth = 2 + rnd() * 2;
+    g.beginPath(); g.moveTo(x - dir * 200, y);
+    x += dir * (30 + rnd() * 110); g.lineTo(x, y);
+    const d = (rnd() < 0.5 ? -1 : 1) * (20 + rnd() * 80);
+    x += dir * Math.abs(d); y += d; g.lineTo(x, y);
+    x += dir * (20 + rnd() * 80); g.lineTo(x, y); g.stroke();
+    g.beginPath(); g.arc(x, y, 5 + rnd() * 3, 0, TAU); g.fillStyle = '#0b1830'; g.fill(); g.stroke();
+  }
+  const v = VIG.getContext('2d');
+  const vg = v.createRadialGradient(W / 2, H * 0.45, H * 0.3, W / 2, H * 0.45, H * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,4,10,0.5)');
+  v.fillStyle = vg; v.fillRect(0, 0, W, H);
+  GRAIN.width = W + 256; GRAIN.height = H + 256;
+  const gg = GRAIN.getContext('2d'), id = gg.createImageData(GRAIN.width, GRAIN.height), d = id.data, r = rng(77);
+  for (let i = 0; i < d.length; i += 4) { const v2 = r() < 0.5 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v2; d[i + 3] = 2 + Math.floor(r() * 3); }
+  gg.putImageData(id, 0, 0);
+}
+function drawDust(g, t) {
+  for (let i = 0; i < 44; i++) {
+    const sp = 12 + 30 * hash(i + 200), span = H + 100;
+    const x = hash(i) * W + Math.sin(t * 0.4 + i) * 24;
+    const y = (((hash(i + 100) * span - t * sp) % span) + span) % span - 50;
+    g.fillStyle = `rgba(200,230,255,${0.05 + 0.14 * hash(i + 400)})`;
+    g.beginPath(); g.arc(x, y, 1.2 + 2.4 * hash(i + 300), 0, TAU); g.fill();
+  }
+}
+
+// ---------- scenes ----------
+// Each scene draws onto its own transparent layer in scene-local time lt.
+
+// ---------- the first mouse: a block of wood, one red button, a cord for a tail ----------
+const WOOD = { top0: '#f0c78f', top1: '#dca468', front0: '#cd9356', front1: '#b57e43', side0: '#a46d39', side1: '#8c5929',
+  edge: '#5b3a1b', grain: 'rgba(104,60,24,0.30)', grainHi: 'rgba(255,238,205,0.24)' };
+// The box, in "oblique" view: the near end (front) is where the cord leaves; the button sits near the far end.
+const MB = { a: -230, b: 130, ft: -15, fb: 125, dx: 100, dy: -110 };
+const topPt = (u, v) => [MB.a + (MB.b - MB.a) * u + MB.dx * v, MB.ft + MB.dy * v];
+const BTN = topPt(0.5, 0.68);                       // where the button stands, in mouse units
+function polyPath(g, pts) { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); }
+
+function drawWoodBox(g, o = {}) {
+  const { a, b, ft, fb, dx, dy } = MB;
+  const front = [[a, ft], [b, ft], [b, fb], [a, fb]];
+  const top = [[a, ft], [b, ft], [b + dx, ft + dy], [a + dx, ft + dy]];
+  const side = [[b, ft], [b + dx, ft + dy], [b + dx, fb + dy], [b, fb]];
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  const fill = (pts, c0, c1, y0, y1) => {
+    const gr = g.createLinearGradient(0, y0, 0, y1); gr.addColorStop(0, c0); gr.addColorStop(1, c1);
+    polyPath(g, pts); g.fillStyle = gr; g.fill();
+  };
+  fill(side, WOOD.side0, WOOD.side1, ft + dy, fb);
+  fill(front, WOOD.front0, WOOD.front1, ft, fb);
+  fill(top, WOOD.top1, WOOD.top0, ft + dy, ft);
+  // wood grain
+  g.save(); polyPath(g, top); g.clip();
+  for (let i = 0; i < 11; i++) {
+    const v = (i + 0.5) / 11; g.strokeStyle = i % 2 ? WOOD.grain : WOOD.grainHi; g.lineWidth = i % 2 ? 2.6 : 1.8;
+    g.beginPath();
+    for (let k = 0; k <= 28; k++) { const u = k / 28, [x, y] = topPt(u, v); const wob = 2.6 * Math.sin(u * 9 + i * 1.7) + 1.4 * Math.sin(u * 23 + i); k ? g.lineTo(x, y + wob) : g.moveTo(x, y + wob); }
+    g.stroke();
+  }
+  g.restore();
+  g.save(); polyPath(g, front); g.clip();
+  for (let i = 0; i < 8; i++) {
+    const y = ft + (fb - ft) * (i + 0.5) / 8; g.strokeStyle = i % 2 ? WOOD.grain : WOOD.grainHi; g.lineWidth = i % 2 ? 2.8 : 2;
+    g.beginPath();
+    for (let k = 0; k <= 30; k++) { const x = a + (b - a) * k / 30; const wob = 3.2 * Math.sin(x * 0.035 + i * 2.1) + 1.2 * Math.sin(x * 0.12 + i); k ? g.lineTo(x, y + wob) : g.moveTo(x, y + wob); }
+    g.stroke();
+  }
+  g.strokeStyle = WOOD.grain; g.lineWidth = 3;           // a knot
+  for (const [rx, ry] of [[30, 17], [21, 11], [11, 6]]) { g.beginPath(); g.ellipse(a + 105, ft + 78, rx, ry, 0, 0, TAU); g.stroke(); }
+  g.restore();
+  g.save(); polyPath(g, side); g.clip();
+  for (let i = 0; i < 6; i++) {
+    const y = ft + (fb - ft) * (i + 0.5) / 6; g.strokeStyle = WOOD.grain; g.lineWidth = 2.4;
+    g.beginPath(); g.moveTo(b, y); g.lineTo(b + dx, y + dy); g.stroke();
+  }
+  g.restore();
+  // outline, then a light bevel along the top-front edge
+  g.strokeStyle = WOOD.edge; g.lineWidth = 8;
+  for (const p of [side, front, top]) { polyPath(g, p); g.stroke(); }
+  g.strokeStyle = 'rgba(255,240,210,0.55)'; g.lineWidth = 4;
+  g.beginPath(); g.moveTo(a + 8, ft + 7); g.lineTo(b - 6, ft + 7); g.stroke();
+  g.beginPath(); g.moveTo(b + 4, ft - 6); g.lineTo(b + dx - 6, ft + dy + 6); g.stroke();
+}
+function drawMouseButton(g, press = 0, glow = 0) {
+  const [cx, cy] = BTN, lift = 13 * (1 - 0.85 * clamp(press));
+  g.save(); g.lineJoin = 'round';
+  g.fillStyle = '#5c1515'; g.beginPath(); g.ellipse(cx, cy, 51, 25, 0, 0, TAU); g.fill();
+  const cyl = g.createLinearGradient(cx - 46, 0, cx + 46, 0); cyl.addColorStop(0, '#8d2020'); cyl.addColorStop(0.5, '#c93636'); cyl.addColorStop(1, '#8d2020');
+  g.fillStyle = cyl; g.fillRect(cx - 46, cy - lift, 92, lift); g.beginPath(); g.ellipse(cx, cy, 46, 22, 0, 0, Math.PI); g.fill();
+  if (glow > 0) { g.shadowColor = 'rgba(255,90,90,0.9)'; g.shadowBlur = 36 * glow; }
+  g.fillStyle = '#ee5050'; g.beginPath(); g.ellipse(cx, cy - lift, 46, 22, 0, 0, TAU); g.fill();
+  g.shadowColor = 'transparent';
+  g.fillStyle = 'rgba(255,255,255,0.38)'; g.beginPath(); g.ellipse(cx - 12, cy - lift - 5, 22, 8, -0.1, 0, TAU); g.fill();
+  g.restore();
+}
+// the cord: leaves the near face and swings down; amp and speed make it wiggle like a tail
+function cordPoints(o = {}) {
+  const L = o.len ?? 300, amp = o.amp ?? 34, lt = o.lt || 0, pts = [];
+  const x0 = (MB.a + MB.b) / 2, y0 = MB.ft + (MB.fb - MB.ft) * 0.62;
+  for (let i = 0; i <= 36; i++) {
+    const u = i / 36;
+    pts.push([x0 + amp * u * Math.sin(u * 6.2 - lt * 4.2) + 40 * u * u, y0 + L * u + 10 * Math.sin(u * 5 - lt * 3)]);
+  }
+  return pts;
+}
+function strokeCord(g, pts, w, color) {
+  g.strokeStyle = color; g.lineWidth = w; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
+}
+function drawCord(g, o = {}) {
+  const k = o.cord ?? 1; if (k <= 0) return;
+  const pts = cordPoints(o), n = Math.max(2, Math.round(pts.length * k)), cut = pts.slice(0, n);
+  g.save();
+  if ((o.hi || 0) > 0) { g.shadowColor = 'rgba(98,214,232,0.95)'; g.shadowBlur = 34 * o.hi; strokeCord(g, cut, 26, `rgba(98,214,232,${0.55 * o.hi})`); g.shadowColor = 'transparent'; }
+  strokeCord(g, cut, 15, '#6f7d93');
+  strokeCord(g, cut, 11, '#a9b6c9');
+  g.translate(-2, -2); strokeCord(g, cut, 3.5, 'rgba(236,243,252,0.85)');
+  g.restore();
+  const [gx, gy] = pts[0];                               // the grommet where it leaves the wood
+  g.fillStyle = '#2e2218'; g.beginPath(); g.arc(gx, gy, 15, 0, TAU); g.fill();
+  g.fillStyle = '#6f7d93'; g.beginPath(); g.arc(gx, gy, 9, 0, TAU); g.fill();
+}
+// o: lt (time, for the cord), cord (0..1 length shown), len, amp, press, glow, hi (cord highlight), shine (0..1), tilt, shadow
+function drawWoodMouse(g, x, y, s, o = {}) {
+  g.save(); g.translate(x, y); g.rotate(o.tilt || 0); g.scale(s, s);
+  if (o.shadow !== false) {
+    g.fillStyle = 'rgba(0,0,0,0.30)'; g.beginPath(); g.ellipse(40, 168, 290, 40, 0, 0, TAU); g.fill();
+  }
+  drawWoodBox(g, o);
+  if ((o.shine || 0) > 0) {                            // a sheen sweeping over the wood
+    const sx = lerp(-300, 420, o.shine);
+    for (const pts of [[[MB.a, MB.ft], [MB.b, MB.ft], [MB.b, MB.fb], [MB.a, MB.fb]],
+      [[MB.a, MB.ft], [MB.b, MB.ft], [MB.b + MB.dx, MB.ft + MB.dy], [MB.a + MB.dx, MB.ft + MB.dy]],
+      [[MB.b, MB.ft], [MB.b + MB.dx, MB.ft + MB.dy], [MB.b + MB.dx, MB.fb + MB.dy], [MB.b, MB.fb]]]) {
+      g.save(); polyPath(g, pts); g.clip();
+      const gr = g.createLinearGradient(sx - 70, 0, sx + 70, 0);
+      gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,250,235,0.62)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(-400, -300, 900, 600); g.restore();
+    }
+  }
+  drawMouseButton(g, o.press || 0, o.glow || 0);
+  drawCord(g, o);
+  g.restore();
+}
+// the mouse's underside: two wheels, one for left-right and one for up-down
+function drawDoubleArrow(g, x, y, len, vertical, k, color = C.gold0) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); if (vertical) g.rotate(Math.PI / 2); g.globalAlpha *= clamp(k * 1.5);
+  const h = len / 2 * easeOut(k);
+  g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 7; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(-h + 10, 0); g.lineTo(h - 10, 0); g.stroke();
+  for (const d of [-1, 1]) { g.beginPath(); g.moveTo(d * h, 0); g.lineTo(d * (h - 24), -15); g.lineTo(d * (h - 24), 15); g.closePath(); g.fill(); }
+  g.restore();
+}
+const WHEEL_X = { x: 60, y: 80, w: 210, h: 32 }, WHEEL_Y = { x: -95, y: -35, w: 32, h: 190 };
+function drawMouseBottom(g, x, y, s, o = {}) {
+  g.save(); g.translate(x, y); g.scale(s, s); g.lineJoin = 'round'; g.lineCap = 'round';
+  if (o.shadow !== false) { g.fillStyle = 'rgba(0,0,0,0.30)'; g.beginPath(); g.ellipse(0, 200, 250, 30, 0, 0, TAU); g.fill(); }
+  const gr = g.createLinearGradient(0, -170, 0, 170); gr.addColorStop(0, '#cb9154'); gr.addColorStop(1, '#a8733b');
+  rrect(g, -210, -170, 420, 340, 26); g.fillStyle = gr; g.fill(); g.strokeStyle = WOOD.edge; g.lineWidth = 8; g.stroke();
+  g.save(); rrect(g, -210, -170, 420, 340, 26); g.clip();
+  for (let i = 0; i < 14; i++) {
+    const yy = -170 + 340 * (i + 0.5) / 14; g.strokeStyle = i % 2 ? WOOD.grain : WOOD.grainHi; g.lineWidth = i % 2 ? 2.8 : 2;
+    g.beginPath();
+    for (let k = 0; k <= 30; k++) { const xx = -210 + 420 * k / 30; const wob = 3 * Math.sin(xx * 0.03 + i * 1.9); k ? g.lineTo(xx, yy + wob) : g.moveTo(xx, yy + wob); }
+    g.stroke();
+  }
+  g.restore();
+  const wheel = (w, spin) => {
+    g.fillStyle = '#2b1a0c'; rrect(g, w.x - w.w / 2 - 12, w.y - w.h / 2 - 12, w.w + 24, w.h + 24, (Math.min(w.w, w.h) + 24) / 2); g.fill();
+    const vert = w.h > w.w, mg = vert ? g.createLinearGradient(w.x - w.w / 2, 0, w.x + w.w / 2, 0) : g.createLinearGradient(0, w.y - w.h / 2, 0, w.y + w.h / 2);
+    mg.addColorStop(0, '#f1f5fb'); mg.addColorStop(0.5, '#a9b5c7'); mg.addColorStop(1, '#6d7a90');
+    rrect(g, w.x - w.w / 2, w.y - w.h / 2, w.w, w.h, Math.min(w.w, w.h) / 2); g.fillStyle = mg; g.fill();
+    g.strokeStyle = '#46526a'; g.lineWidth = 3; g.stroke();
+    g.strokeStyle = 'rgba(70,82,106,0.55)'; g.lineWidth = 2.5;          // tread marks that roll along
+    const n = 9, span = vert ? w.h : w.w, off = (spin * 22) % (span / n);
+    for (let i = 0; i < n; i++) {
+      const p = -span / 2 + off + (i + 0.5) * span / n; g.beginPath();
+      if (vert) { g.moveTo(w.x - w.w / 2 + 3, w.y + p); g.lineTo(w.x + w.w / 2 - 3, w.y + p); } else { g.moveTo(w.x + p, w.y - w.h / 2 + 3); g.lineTo(w.x + p, w.y + w.h / 2 - 3); }
+      g.stroke();
+    }
+    g.fillStyle = '#3a4560'; g.beginPath(); g.arc(w.x, w.y, 7, 0, TAU); g.fill();
+  };
+  wheel(WHEEL_X, o.spin || 0); wheel(WHEEL_Y, o.spin || 0);
+  g.restore();
+}
+function drawBottomOverlay(g, x, y, s, lt, tIn, k = 1) {      // arrows showing what each wheel does
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= k;
+  const ka = easeOut(seg(lt, tIn, tIn + 0.35)), sw = 0.5 + 0.5 * Math.sin(lt * 5);
+  drawDoubleArrow(g, WHEEL_X.x, WHEEL_X.y + 52, 230, false, ka);
+  drawDoubleArrow(g, WHEEL_Y.x - 62, WHEEL_Y.y, 210, true, easeOut(seg(lt, tIn + 0.12, tIn + 0.47)));
+  g.restore();
+}
+
+// the animal mouse, for the joke: it has a tail too
+function drawAnimalMouse(g, x, y, s, o = {}) {
+  const lt = o.lt || 0, hi = o.hi || 0;
+  g.save(); g.translate(x, y); g.scale(s, s); g.lineJoin = 'round'; g.lineCap = 'round';
+  g.fillStyle = 'rgba(0,0,0,0.28)'; g.beginPath(); g.ellipse(30, 96, 160, 20, 0, 0, TAU); g.fill();
+  const tail = [];
+  for (let i = 0; i <= 28; i++) { const u = i / 28; tail.push([-104 - 170 * u + 12 * u * Math.sin(u * 7 - lt * 4.2), 30 + 76 * u + 30 * u * Math.sin(u * 5.4 - lt * 3.4)]); }
+  if (hi > 0) { g.save(); g.shadowColor = 'rgba(98,214,232,0.95)'; g.shadowBlur = 34 * hi; strokeCord(g, tail, 26, `rgba(98,214,232,${0.55 * hi})`); g.restore(); }
+  for (let i = 1; i < tail.length; i++) {
+    g.strokeStyle = '#e99bab'; g.lineWidth = lerp(15, 6, i / tail.length);
+    g.beginPath(); g.moveTo(...tail[i - 1]); g.lineTo(...tail[i]); g.stroke();
+  }
+  g.strokeStyle = '#6e7a92'; g.lineWidth = 5;
+  const bodyG = g.createLinearGradient(0, -84, 0, 84); bodyG.addColorStop(0, '#e6ebf4'); bodyG.addColorStop(1, '#a9b4c8');
+  const ear = (cx, cy, r, c0, c1) => {
+    g.fillStyle = c0; g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.fill(); g.stroke();
+    g.fillStyle = c1; g.beginPath(); g.arc(cx, cy, r * 0.62, 0, TAU); g.fill();
+  };
+  ear(116, -70, 33, '#a2adc1', '#c98a9b');
+  g.fillStyle = bodyG; g.beginPath(); g.ellipse(0, 4, 118, 78, 0, 0, TAU); g.fill(); g.stroke();
+  g.fillStyle = bodyG; g.beginPath(); g.arc(92, -6, 56, 0, TAU); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(128, -36); g.quadraticCurveTo(186, -14, 190, 8); g.quadraticCurveTo(184, 30, 130, 40); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = bodyG; g.beginPath(); g.arc(92, -6, 52, 0, TAU); g.fill();
+  ear(54, -62, 41, '#cdd5e2', '#f1a9ba');
+  g.fillStyle = '#ee8fa3'; g.beginPath(); g.arc(188, 8, 11, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(255,150,172,0.5)'; g.beginPath(); g.ellipse(120, 14, 12, 8, 0, 0, TAU); g.fill();
+  g.fillStyle = '#1d2533'; g.beginPath(); g.arc(124, -20, 8, 0, TAU); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(127, -23, 2.8, 0, TAU); g.fill();
+  g.strokeStyle = '#e8eef8'; g.lineWidth = 3;
+  for (const [dy, ey] of [[-4, -16], [8, 8], [20, 30]]) { g.beginPath(); g.moveTo(166, dy); g.lineTo(226, ey); g.stroke(); }
+  g.fillStyle = '#f1a9ba'; g.strokeStyle = '#6e7a92'; g.lineWidth = 4;
+  for (const fx of [-48, 52]) { g.beginPath(); g.ellipse(fx, 80, 27, 14, 0, 0, TAU); g.fill(); g.stroke(); }
+  g.restore();
+}
+
+// a modern mouse, seen from above
+function drawModernMouse(g, x, y, s, color, a = 1) {
+  if (a <= 0 || s <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= clamp(a);
+  g.shadowColor = 'rgba(0,0,0,0.4)'; g.shadowBlur = 16; g.shadowOffsetY = 8;
+  g.beginPath(); g.moveTo(-42, 12); g.bezierCurveTo(-44, -72, -24, -68, 0, -68); g.bezierCurveTo(24, -68, 44, -72, 42, 12);
+  g.bezierCurveTo(42, 54, 28, 72, 0, 72); g.bezierCurveTo(-28, 72, -42, 54, -42, 12); g.closePath();
+  g.fillStyle = color; g.fill(); g.shadowColor = 'transparent';
+  g.strokeStyle = 'rgba(10,20,36,0.55)'; g.lineWidth = 4; g.lineJoin = 'round'; g.stroke();
+  g.fillStyle = 'rgba(255,255,255,0.28)'; g.beginPath(); g.ellipse(-14, -28, 13, 30, 0.15, 0, TAU); g.fill();
+  g.strokeStyle = 'rgba(10,20,36,0.5)'; g.lineWidth = 3.5;
+  g.beginPath(); g.moveTo(0, -67); g.lineTo(0, -6); g.moveTo(-42, -6); g.quadraticCurveTo(0, 2, 42, -6); g.stroke();
+  g.fillStyle = '#1b2640'; rrect(g, -6.5, -46, 13, 28, 6.5); g.fill();
+  g.restore();
+}
+
+// coins and stamps
+function drawCoin(g, x, y, r, o = {}) {
+  const k = o.k ?? 1; if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.save(); g.scale(Math.max(0.08, Math.abs(Math.cos(o.spin || 0))), 1);
+  g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 22; g.shadowOffsetY = 8;
+  g.fillStyle = gold(g, -r, r); g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill(); g.shadowColor = 'transparent';
+  g.strokeStyle = '#b57d20'; g.lineWidth = r * 0.09; g.beginPath(); g.arc(0, 0, r * 0.8, 0, TAU); g.stroke();
+  g.fillStyle = '#b57d20'; g.font = font(700, r * 1.1, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(o.glyph || '\u00a2', 0, r * 0.05);
+  g.restore();
+  const q = clamp(o.slash || 0);
+  if (q > 0) {              // a red "no" sign drawn over it
+    g.strokeStyle = '#ff4d4d'; g.lineWidth = r * 0.17; g.lineCap = 'round';
+    g.shadowColor = 'rgba(255,60,60,0.7)'; g.shadowBlur = 18;
+    g.beginPath(); g.arc(0, 0, r * 1.18, -Math.PI * 0.75, -Math.PI * 0.75 + TAU * easeOut(q)); g.stroke();
+    const sl = seg(q, 0.35, 1);
+    if (sl > 0) { g.beginPath(); g.moveTo(-r * 0.83, -r * 0.83); g.lineTo(lerp(-r * 0.83, r * 0.83, easeOut(sl)), lerp(-r * 0.83, r * 0.83, easeOut(sl))); g.stroke(); }
+  }
+  g.restore();
+}
+function drawStamp(g, x, y, k, rot, a = 1) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.rotate(rot); g.scale(k, k); g.globalAlpha *= a;
+  g.strokeStyle = '#d93a3a'; g.fillStyle = '#d93a3a';
+  rrect(g, -190, -92, 380, 184, 16); g.lineWidth = 9; g.stroke();
+  rrect(g, -176, -78, 352, 156, 10); g.lineWidth = 3; g.stroke();
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.letterSpacing = '8px';
+  g.font = font(700, 86, 'Space Grotesk'); g.fillText('EXPIRED', 4, -14);
+  g.letterSpacing = '14px'; g.font = font(700, 52, 'Space Grotesk'); g.fillText('1987', 7, 44);
+  g.letterSpacing = '0px'; g.restore();
+}
+function drawCursor(g, x, y, s = 1) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.beginPath(); g.moveTo(0, 0); g.lineTo(0, 31); g.lineTo(8, 24); g.lineTo(14, 37); g.lineTo(20, 34); g.lineTo(14, 21); g.lineTo(25, 21); g.closePath();
+  g.fillStyle = '#ffffff'; g.fill(); g.strokeStyle = '#0a1424'; g.lineWidth = 2.6; g.lineJoin = 'round'; g.stroke();
+  g.restore();
+}
+
+// ---------- shared pieces from episode 4 ----------
+function ringAround(g, x, y, rx, ry, k, a = 1) {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.globalAlpha *= a; g.strokeStyle = C.gold0; g.lineWidth = 6; g.lineCap = 'round';
+  g.shadowColor = 'rgba(248,220,147,0.7)'; g.shadowBlur = 16;
+  g.beginPath(); g.ellipse(x, y, rx, ry, 0, -Math.PI / 2, -Math.PI / 2 + TAU * ease(k)); g.stroke();
+  g.restore();
+}
+// a gold starburst sticker
+function drawBadge(g, x, y, text, k, size = 44) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.rotate(-0.14); g.scale(k, k);
+  g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 16; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -60, 60); g.beginPath();
+  for (let i = 0; i < 28; i++) { const r = i % 2 ? 56 : 68, a = i / 28 * TAU; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  g.closePath(); g.fill(); g.shadowColor = 'transparent';
+  g.fillStyle = C.navy; g.font = font(700, size, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 0, 3);
+  g.restore();
+}
+function drawFlap(g, x, y, w, h, from, to, f) {
+  const face = (d, top, sy = 1) => {
+    g.save(); g.translate(x, y); g.scale(1, sy);
+    g.beginPath(); top ? g.rect(-w / 2, -h / 2, w, h / 2) : g.rect(-w / 2, 0, w, h / 2); g.clip();
+    g.fillStyle = top ? '#18253d' : '#131e33'; rrect(g, -w / 2, -h / 2, w, h, 18); g.fill();
+    g.fillStyle = C.cream; g.font = font(700, h * 0.72, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(d, 0, h * 0.04);
+    g.restore();
+  };
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 24; g.shadowOffsetY = 10;
+  g.fillStyle = '#131e33'; rrect(g, x - w / 2, y - h / 2, w, h, 18); g.fill(); g.restore();
+  face(f > 0 ? to : from, true);
+  face(f >= 1 ? to : from, false);
+  if (f > 0 && f < 0.5) face(from, true, 1 - 2 * f);
+  if (f >= 0.5 && f < 1) face(to, false, 2 * f - 1);
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x - w / 2, y - 2, w, 4);
+}
+function drawAvatar(g, x, y, s, color, ring, a = 1) {
+  if (s <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  g.beginPath(); g.arc(0, 0, 130, 0, TAU); g.fillStyle = 'rgba(8,16,30,0.92)'; g.fill();
+  g.save(); g.clip();
+  g.fillStyle = color;
+  g.beginPath(); g.arc(0, -30, 50, 0, TAU); g.fill();
+  g.beginPath(); g.moveTo(-100, 130); g.bezierCurveTo(-100, 50, -60, 36, 0, 36); g.bezierCurveTo(60, 36, 100, 50, 100, 130); g.closePath(); g.fill();
+  g.restore();
+  g.lineWidth = 8; g.strokeStyle = ring; g.beginPath(); g.arc(0, 0, 130, 0, TAU); g.stroke();
+  g.restore();
+}
+function drawNameTag(g, x, y, k, name, role, a = 1) {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k); g.globalAlpha *= a;
+  g.font = font(700, 32, 'Space Grotesk'); g.letterSpacing = '3px';
+  const w1 = g.measureText(name).width;
+  g.font = font(700, 21, 'Space Grotesk'); g.letterSpacing = '6px';
+  const w2 = g.measureText(role).width, w = Math.max(w1, w2) + 56;
+  g.fillStyle = 'rgba(8,16,30,0.94)'; rrect(g, -w / 2, -46, w, 92, 26); g.fill();
+  g.strokeStyle = C.gold0; g.lineWidth = 3; g.stroke();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = font(700, 32, 'Space Grotesk'); g.letterSpacing = '3px'; g.fillStyle = C.cream; g.fillText(name, 2, -11);
+  g.font = font(700, 21, 'Space Grotesk'); g.letterSpacing = '6px'; g.fillStyle = C.cyan; g.fillText(role, 3, 24);
+  g.letterSpacing = '0px'; g.restore();
+}
+// big gold word that pops in, with a thin gold rule under it
+function drawBigWord(g, x, y, text, size, k, a = 1, face = 'Playfair Display') {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k); g.globalAlpha *= a;
+  g.font = font(700, size, face); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 24; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -size * 0.8, size * 0.1); g.fillText(text, 0, 0);
+  g.restore();
+}
+
+// ---------- the 1968 stage: a big screen, a speaker at a console, a hall full of people ----------
+function pathAt(keys, t) {          // keys: [[time, x, y], ...], eased between
+  if (t <= keys[0][0]) return [keys[0][1], keys[0][2]];
+  for (let i = 1; i < keys.length; i++) if (t <= keys[i][0]) {
+    const [t0, x0, y0] = keys[i - 1], [t1, x1, y1] = keys[i], k = ease(seg(t, t0, t1));
+    return [lerp(x0, x1, k), lerp(y0, y1, k)];
+  }
+  const l = keys[keys.length - 1]; return [l[1], l[2]];
+}
+const CURSOR_KEYS = [[0, -150, -4], [0.8, -246, -150], [1.1, -246, -150], [2.1, 150, -150], [2.6, 150, -150], [3.4, 40, -50], [4.2, -120, -90], [5, -150, -4]];
+function drawStage(g, lt, o = {}) {              // centred on (0, 0); 800 x 600
+  const clap = o.clap || 0;
+  const bg = g.createLinearGradient(0, -300, 0, 300); bg.addColorStop(0, '#0f1736'); bg.addColorStop(0.6, '#1a2150'); bg.addColorStop(1, '#0b1029');
+  g.fillStyle = bg; g.fillRect(-400, -300, 800, 600);
+  const lg = g.createRadialGradient(0, -115, 40, 0, -115, 430); lg.addColorStop(0, 'rgba(98,214,232,0.30)'); lg.addColorStop(1, 'rgba(98,214,232,0)');
+  g.fillStyle = lg; g.fillRect(-400, -300, 800, 600);
+  // the screen
+  rrect(g, -308, -258, 616, 286, 12); g.fillStyle = '#c5d3ea'; g.fill();
+  rrect(g, -296, -246, 592, 262, 8); g.fillStyle = '#0b1b30'; g.fill();
+  g.save(); rrect(g, -296, -246, 592, 262, 8); g.clip();
+  const ct = lt % 5, [cx, cy] = pathAt(CURSOR_KEYS, ct);
+  if (ct > 1.1 && ct < 3.6) {               // dragging across a line selects it
+    const sel = ct < 2.6 ? clamp((cx + 262) / 412) : 1, fade = 1 - seg(ct, 3.3, 3.6);
+    g.fillStyle = `rgba(98,214,232,${0.45 * fade})`; g.fillRect(-262, -163, 412 * Math.max(0.02, sel) , 30);
+  }
+  for (let i = 0; i < 6; i++) {
+    const y = -222 + i * 37; let x = -262; const n = 3 + Math.floor(hash(i + 5) * 3);
+    for (let j = 0; j < n && x < 200; j++) {
+      const ww = 52 + 92 * hash(i * 9 + j + 1);
+      g.fillStyle = i === 0 ? 'rgba(248,220,147,0.92)' : 'rgba(141,255,176,0.8)'; rrect(g, x, y - 7, ww, 14, 7); g.fill();
+      x += ww + 16;
+    }
+  }
+  drawCursor(g, cx, cy, 1.5);
+  g.restore();
+  // the speaker at his console, holding the little wooden mouse
+  g.fillStyle = '#3d6f7a'; rrect(g, 190, 18, 100, 100, 30); g.fill();
+  g.fillStyle = '#d6a982'; g.beginPath(); g.arc(240, -14, 30, 0, TAU); g.fill();
+  g.fillStyle = '#2a1f17'; g.beginPath(); g.arc(240, -18, 32, Math.PI * 1.02, Math.PI * 1.98); g.closePath(); g.fill();
+  g.strokeStyle = '#3d6f7a'; g.lineWidth = 20; g.lineCap = 'round'; g.beginPath(); g.moveTo(206, 54); g.lineTo(156, 100); g.stroke();
+  g.fillStyle = '#3b4166'; rrect(g, 86, 96, 270, 20, 6); g.fill();
+  g.fillStyle = '#252a4a'; g.fillRect(98, 116, 246, 62);
+  drawWoodMouse(g, 150, 84, 0.13, { cord: 0, shadow: false, tilt: 0.04 * Math.sin(lt * 2) });
+  g.fillStyle = '#d6a982'; g.beginPath(); g.arc(156, 96, 11, 0, TAU); g.fill();
+  // the audience, seen from behind
+  for (const [row, y, r, step, off, col] of [[0, 214, 25, 72, 0, '#222c5c'], [1, 276, 33, 96, 24, '#111838']]) {
+    for (let i = 0, x = -380 + off; x < 400; i++, x += step) {
+      const bob = clap > 0 ? -7 * clap * Math.abs(Math.sin(lt * 11 + i * 1.3 + row)) : 0;
+      g.fillStyle = col; g.beginPath(); g.ellipse(x, y + r * 1.5 + bob, r * 1.7, r * 1.25, 0, 0, TAU); g.fill();
+      g.beginPath(); g.arc(x, y + bob, r, 0, TAU); g.fill();
+      g.strokeStyle = 'rgba(98,214,232,0.4)'; g.lineWidth = 3; g.beginPath(); g.arc(x, y + bob, r - 1.5, Math.PI * 1.15, Math.PI * 1.85); g.stroke();
+      if (clap > 0) sparkle(g, x + 18 * Math.sin(i * 2.3), y - r - 18 + bob, 28 * clap * (0.45 + 0.55 * Math.abs(Math.sin(lt * 9 + i * 2))), '#f8dc93');
+    }
+  }
+}
+
+// 1. The very first computer mouse was made of wood. And its inventor never earned a cent from it.
+function sHook(g, lt, s) {
+  const tWood = s.Wf('wood'), tEarn = s.Wf('earned'), tCent = s.Wf('cent'), tFrom = s.Wf('from');
+  const gl = 0.55 + 0.45 * easeOut(seg(lt, 0, 0.8)), sg = g.createRadialGradient(520, 850, 30, 520, 850, 600);
+  sg.addColorStop(0, `rgba(255,205,120,${0.30 * gl})`); sg.addColorStop(1, 'rgba(255,205,120,0)');
+  g.fillStyle = sg; g.fillRect(0, 0, W, H);
+  const bump = d => (d >= 0 && d < 0.2 ? Math.sin(d / 0.2 * Math.PI) : 0);
+  const knock = bump(lt - (tWood - 0.04)) + bump(lt - (tWood + 0.2));
+  const settle = 1 + 0.07 * (1 - easeOut(seg(lt, 0, 0.5)));
+  drawWoodMouse(g, 520, 830 - 16 * knock + 6 * Math.sin(lt * 1.9), 1.15 * settle,
+    { lt, len: 160, amp: 28, tilt: 0.025 * Math.sin(lt * 1.3), shine: seg(lt, tWood - 0.1, tWood + 0.7) });
+  const ks = back(seg(lt, tWood - 0.05, tWood + 0.35)) * (1 - seg(lt, tWood + 0.6, tWood + 0.9));
+  if (ks > 0) {
+    sparkle(g, 330, 700, 30 * ks, C.gold0); sparkle(g, 760, 690, 22 * ks, '#fff6d8'); sparkle(g, 560, 650, 18 * ks, C.gold0);
+  }
+  const kc = back(seg(lt, tEarn - 0.12, tEarn + 0.28));
+  drawCoin(g, 850, 995, 78, { k: kc, spin: lt < tCent ? (tCent - lt) * 11 : 0, slash: seg(lt, tCent - 0.02, tCent + 0.32) });
+  const kw = back(seg(lt, tFrom - 0.05, tFrom + 0.32));
+  drawBigWord(g, 540, 1222, 'WHY?', 104, kw);
+  if (kw > 0) sparkle(g, 770, 1160, 20 * kw * (0.8 + 0.2 * Math.sin(lt * 6)), C.gold0);
+}
+
+// 2. In 1964, Douglas Engelbart and Bill English built it: a wooden block, with one button and two wheels.
+const HERO = { x: 540, y: 870, s: 1.1 };           // where the mouse shows its parts
+function sBuild(g, lt, s) {
+  const t64 = s.Wf('1964'), tD = s.Wf('douglas'), tBill = s.Wf('bill'), tBuilt = s.Wf('built'), tWood = s.Wf('wooden');
+  const tOne = s.Wf('one'), tBtn = s.Wf('button'), tTwo = s.Wf('two');
+  const out = ease(seg(lt, tWood - 0.3, tWood + 0.25));
+  const fk = easeOut(seg(lt, 0.1, 0.5)) * (1 - out);
+  if (fk > 0) {
+    g.save(); g.globalAlpha = fk; g.translate(0, 30 * (1 - fk) - 40 * out);
+    [...'1964'].forEach((d, i) => drawFlap(g, 540 + (i - 1.5) * 134, 470, 120, 164, '', d, seg(lt, t64 - 0.12 + i * 0.09, t64 + 0.12 + i * 0.09)));
+    g.restore();
+  }
+  const ka = 1 - out;
+  if (ka > 0) {
+    const kL = back(seg(lt, tD - 0.12, tD + 0.25)), kR = back(seg(lt, tBill - 0.12, tBill + 0.25));
+    drawAvatar(g, 330 - 60 * out, 715, 0.62 * kL, C.gold0, C.gold0, ka);
+    drawAvatar(g, 750 + 60 * out, 715, 0.62 * kR, 'rgba(98,214,232,0.9)', C.cyan, ka);
+    drawNameTag(g, 330, 858, back(seg(lt, tD + 0.02, tD + 0.38)), 'DOUGLAS ENGELBART', 'INVENTOR', ka);
+    drawNameTag(g, 750, 858, back(seg(lt, tBill + 0.02, tBill + 0.38)), 'BILL ENGLISH', 'ENGINEER', ka);
+  }
+  // the mouse appears below them, then moves to centre stage and shows us its parts
+  const km = back(seg(lt, tBuilt - 0.12, tBuilt + 0.3)), mv = ease(seg(lt, tWood - 0.3, tWood + 0.4));
+  const bump = d => (d >= 0 && d < 0.2 ? Math.sin(d / 0.2 * Math.PI) : 0);
+  const knock = bump(lt - tWood) + bump(lt - (tWood + 0.24));
+  const tFlip = tTwo - 0.3, fl = ease(seg(lt, tFlip, tFlip + 0.4)), th = fl * Math.PI;
+  const mx = HERO.x, my = lerp(1050, HERO.y, mv) - 14 * knock - 55 * Math.sin(th), ms = lerp(0.62, HERO.s, mv) * km;
+  const press = seg(lt, tBtn - 0.04, tBtn + 0.05) * (1 - seg(lt, tBtn + 0.1, tBtn + 0.2));
+  const k1 = back(seg(lt, tOne - 0.05, tOne + 0.3)) * (1 - seg(lt, tFlip - 0.05, tFlip + 0.18));
+  if (ms > 0) {
+    g.save(); g.translate(mx, my); g.scale(Math.max(0.001, Math.abs(Math.cos(th))), 1); g.translate(-mx, -my);
+    if (th < Math.PI / 2) drawWoodMouse(g, mx, my, ms, { lt, len: 150, amp: 22, press, glow: k1 * 0.9 });
+    else drawMouseBottom(g, mx, my, ms, { spin: lt });
+    g.restore();
+  }
+  if (k1 > 0) {               // "1": the button
+    ringAround(g, mx + BTN[0] * ms, my + BTN[1] * ms, 68 * ms, 34 * ms, seg(lt, tOne - 0.02, tOne + 0.4), k1);
+    drawBadge(g, mx + 205, my - 205, '1', k1, 58);
+  }
+  const k2 = seg(lt, tTwo - 0.1, tTwo + 0.25), hs = HERO.s;
+  if (k2 > 0 && th >= Math.PI) {   // "2": the wheels
+    const my2 = HERO.y;
+    ringAround(g, mx + WHEEL_X.x * hs, my2 + WHEEL_X.y * hs, 138 * hs, 40 * hs, seg(lt, tTwo - 0.05, tTwo + 0.4));
+    ringAround(g, mx + WHEEL_Y.x * hs, my2 + WHEEL_Y.y * hs, 40 * hs, 118 * hs, seg(lt, tTwo + 0.1, tTwo + 0.55));
+    drawBottomOverlay(g, mx, my2, hs, lt, tTwo + 0.2);
+    drawBadge(g, mx + 240, my2 - 205, '2', back(k2), 58);
+  }
+}
+
+// 3. The cord looked like a tail, so they called it a mouse.
+function sName(g, lt, s) {
+  const tCord = s.Wf('cord'), tLike = s.Wf('like'), tTail = s.Wf('tail'), tSo = s.Wf('so'), tMouse = s.Wf('mouse');
+  // the underside turns back over and slides to the right
+  const fl = ease(seg(lt, 0.02, 0.42)), th = Math.PI * (1 - fl), mv = ease(seg(lt, 0.3, 0.95));
+  const mx = lerp(HERO.x, 770, mv), my = lerp(HERO.y, 800, mv) - 50 * Math.sin(th), ms = lerp(HERO.s, 0.7, mv);
+  const hop = Math.max(0, Math.sin(seg(lt, tMouse - 0.05, tMouse + 0.3) * Math.PI)) * 22;
+  const hiC = seg(lt, tCord - 0.05, tCord + 0.2) * (1 - seg(lt, tSo, tSo + 0.3));
+  g.save(); g.translate(mx, my); g.scale(Math.max(0.001, Math.abs(Math.cos(th))), 1); g.translate(-mx, -my);
+  if (th < Math.PI / 2) drawWoodMouse(g, mx, my - hop, ms, { lt, len: 240, amp: 34, hi: hiC });
+  else drawMouseBottom(g, mx, my, ms, { spin: lt });
+  g.restore();
+  const ka = back(seg(lt, tLike - 0.12, tLike + 0.3));
+  const hiA = seg(lt, tTail - 0.05, tTail + 0.2) * (1 - seg(lt, tSo, tSo + 0.3));
+  if (ka > 0) drawAnimalMouse(g, 300, 800 - hop, 0.85 * ka, { lt, hi: hiA });
+  const ke = back(seg(lt, tTail - 0.1, tTail + 0.25));
+  if (ke > 0) {
+    g.save(); g.translate(548, 800); g.scale(ke, ke);
+    g.font = font(700, 120, 'Playfair Display'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = gold(g, -50, 50); g.fillText('=', 0, 4); g.restore();
+  }
+  const kw = back(seg(lt, tMouse - 0.08, tMouse + 0.32));
+  drawBigWord(g, 540, 1175, 'Mouse', 150, kw);
+  if (kw > 0) {
+    g.strokeStyle = 'rgba(212,168,79,0.7)'; g.lineWidth = 3; g.beginPath(); g.moveTo(540 - 150 * kw, 1215); g.lineTo(540 + 150 * kw, 1215); g.stroke();
+    sparkle(g, 790, 1080, 22 * kw * (0.8 + 0.2 * Math.sin(lt * 6)), C.gold0); sparkle(g, 300, 1100, 16 * kw * (0.8 + 0.2 * Math.sin(lt * 6 + 2)), '#fff6d8');
+  }
+}
+
+// 4. In 1968, Engelbart showed it to the world in a live demo, now called the mother of all demos.
+function sDemo(g, lt, s) {
+  const t68 = s.Wf('1968'), tMother = s.Wf('mother');
+  const fk = easeOut(seg(lt, 0.1, 0.5));
+  if (fk > 0) {
+    g.save(); g.globalAlpha = fk; g.translate(0, 30 * (1 - fk));
+    [...'1968'].forEach((d, i) => drawFlap(g, 540 + (i - 1.5) * 134, 450, 120, 164, '', d, seg(lt, t68 - 0.12 + i * 0.09, t68 + 0.12 + i * 0.09)));
+    g.restore();
+  }
+  const kd = back(seg(lt, t68 + 0.45, t68 + 0.8));
+  if (kd > 0) {
+    g.save(); g.translate(540, 590); g.scale(kd, kd);
+    g.font = font(700, 38, 'Space Grotesk'); g.letterSpacing = '8px'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    const label = 'DEC 9', tw = g.measureText(label).width, x0 = -(tw + 62) / 2;
+    drawCalendarIcon(g, x0 + 22, 0, 1.05); g.fillStyle = C.cyan; g.fillText(label, x0 + 62, 3);
+    g.letterSpacing = '0px'; g.restore();
+  }
+  const vk = easeOut(seg(lt, 0.15, 0.7)), clap = seg(lt, tMother - 0.1, tMother + 0.25) * (1 - seg(lt, s.L - 0.9, s.L - 0.3));
+  if (vk > 0) {
+    const cy = lerp(1010, 950, vk), cx = 540;
+    g.save(); g.globalAlpha = clamp(vk * 1.6);
+    g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 50; g.shadowOffsetY = 18;
+    g.fillStyle = '#0a1222'; rrect(g, cx - 416, cy - 316, 832, 632, 28); g.fill(); g.restore();
+    g.save(); g.globalAlpha = clamp(vk * 1.6); rrect(g, cx - 400, cy - 300, 800, 600, 14); g.clip();
+    g.translate(cx, cy); drawStage(g, lt, { clap }); g.translate(-cx, -cy);
+    g.restore();
+    const on = Math.sin(lt * 6) > -0.3;               // a "LIVE" tag on the frame's corner, like a TV broadcast
+    g.save(); g.globalAlpha = clamp(vk * 1.6); g.translate(cx - 400 + 104, cy - 316);
+    g.fillStyle = 'rgba(8,16,30,0.97)'; rrect(g, -80, -31, 160, 62, 31); g.fill(); g.strokeStyle = '#ff4a4a'; g.lineWidth = 3; g.stroke();
+    g.fillStyle = on ? '#ff4a4a' : 'rgba(255,74,74,0.35)'; g.beginPath(); g.arc(-46, 2, 11, 0, TAU); g.fill();
+    g.fillStyle = '#ffffff'; g.font = font(400, 48, 'VT323'); g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText('LIVE', -24, 4);
+    g.restore();
+    g.save(); g.globalAlpha = clamp(vk * 1.6); g.strokeStyle = 'rgba(248,220,147,0.35)'; g.lineWidth = 3; rrect(g, cx - 416, cy - 316, 832, 632, 28); g.stroke(); g.restore();
+  }
+  const kr = back(seg(lt, tMother - 0.1, tMother + 0.32));
+  if (kr > 0) {
+    g.save(); g.translate(540, 1165); g.scale(kr, kr);
+    g.font = font(700, 40, 'Space Grotesk'); g.letterSpacing = '4px';
+    const w = g.measureText('THE MOTHER OF ALL DEMOS').width + 76;
+    g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 24; g.shadowOffsetY = 8;
+    g.fillStyle = 'rgba(8,16,30,0.96)'; rrect(g, -w / 2, -42, w, 84, 42); g.fill(); g.shadowColor = 'transparent';
+    g.strokeStyle = C.gold0; g.lineWidth = 4; g.stroke();
+    g.fillStyle = C.gold0; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('THE MOTHER OF ALL DEMOS', 2, 3);
+    g.letterSpacing = '0px'; g.restore();
+  }
+}
+
+function drawCalendarIcon(g, x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = C.cream; rrect(g, -22, -20, 44, 42, 7); g.fill();
+  g.fillStyle = C.red; rrect(g, -22, -20, 44, 14, [7, 7, 0, 0]); g.fill();
+  g.fillStyle = '#e8eef8'; for (const cx of [-10, 10]) { rrect(g, cx - 3, -27, 6, 12, 3); g.fill(); }
+  g.fillStyle = 'rgba(10,20,36,0.55)';
+  for (let r = 0; r < 2; r++) for (let c = 0; c < 3; c++) g.fillRect(-15 + c * 11, 1 + r * 9, 7, 5);
+  g.restore();
+}
+
+// 5. But by the time mice were on every desk, the patent had expired. Engelbart never earned a cent.
+function drawMouseSketch(g, x, y, s) {            // a patent drawing of the mouse: lines only
+  g.save(); g.translate(x, y); g.scale(s, s); g.lineJoin = 'round'; g.lineCap = 'round';
+  const { a, b, ft, fb, dx, dy } = MB;
+  g.fillStyle = '#fbf6e8'; g.strokeStyle = '#2a3140'; g.lineWidth = 5;
+  for (const pts of [[[b, ft], [b + dx, ft + dy], [b + dx, fb + dy], [b, fb]], [[a, ft], [b, ft], [b, fb], [a, fb]], [[a, ft], [b, ft], [b + dx, ft + dy], [a + dx, ft + dy]]]) { polyPath(g, pts); g.fill(); g.stroke(); }
+  g.beginPath(); g.ellipse(BTN[0], BTN[1], 44, 21, 0, 0, TAU); g.stroke();
+  g.beginPath(); g.ellipse(BTN[0], BTN[1] - 12, 44, 21, 0, 0, TAU); g.stroke();
+  g.lineWidth = 3.5; g.beginPath();
+  const pts = cordPoints({ len: 150, amp: 22, lt: 0.8 }); pts.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py))); g.stroke();
+  g.restore();
+}
+function drawPatent(g, x, y, k, rot = -0.05, a = 1) {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.rotate(rot); g.scale(k, k); g.globalAlpha *= a;
+  g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 40; g.shadowOffsetY = 18;
+  g.fillStyle = '#f2e8d0'; rrect(g, -250, -330, 500, 660, 10); g.fill(); g.shadowColor = 'transparent';
+  g.fillStyle = '#2a3140'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = font(700, 25, 'Playfair Display'); g.letterSpacing = '3px'; g.fillText('UNITED STATES PATENT OFFICE', 0, -292);
+  g.letterSpacing = '0px'; g.fillRect(-205, -266, 410, 3);
+  g.font = font(700, 40, 'Space Grotesk'); g.fillText('No. 3,541,541', 0, -222);
+  g.font = font(500, 23, 'Space Grotesk'); g.letterSpacing = '2px'; g.fillText('X-Y POSITION INDICATOR', 0, -176); g.fillText('FOR A DISPLAY SYSTEM', 0, -147); g.letterSpacing = '0px';
+  drawMouseSketch(g, -10, -35, 0.76);
+  g.fillStyle = 'rgba(42,49,64,0.38)';
+  for (let i = 0; i < 7; i++) { const ww = 330 + 50 * hash(i + 90); rrect(g, -250 + 52, 150 + i * 24, Math.min(ww, 396), 9, 4); g.fill(); }
+  g.restore();
+}
+function sPayoff(g, lt, s) {
+  const tTime = s.Wf('time'), tMice = s.Wf('mice'), tDesk = s.Wf('desk'), tPat = s.Wf('patent'), tExp = s.Wf('expired');
+  const tEng = s.Wf('engelbart'), tEarn = s.Wf('earned'), tCent = s.Wf('cent');
+  const pIn = easeOut(seg(lt, tPat - 0.4, tPat + 0.2)), pOut = ease(seg(lt, tExp + 0.5, tExp + 0.9)), gone = 1 - pOut;
+  // the lone wooden mouse, then mice on every desk
+  const k0 = back(seg(lt, 0.05, 0.4)) * (1 - ease(seg(lt, tMice - 0.05, tMice + 0.25)));
+  if (k0 > 0) drawWoodMouse(g, 540, 905, 0.62 * k0, { lt, len: 130, amp: 20 });
+  const cols = ['#f4e9d0', '#9fb0c8', '#62d6e8', '#f8dc93'], gridA = 1 - seg(lt, tPat - 0.45, tPat + 0.05);
+  for (let i = 0; i < 12; i++) {
+    const c = i % 4, r = Math.floor(i / 4), ti = lerp(tMice - 0.1, tDesk - 0.06, hash(i + 31) * 0.55 + i / 11 * 0.45);
+    drawModernMouse(g, 540 + (c - 1.5) * 190, 760 + r * 190, 0.95 * back(seg(lt, ti, ti + 0.28)), cols[(c + r) % 4], gridA);
+  }
+  // the patent, and the "expired" stamp slamming on it
+  const hit = lt - tExp, shake = hit > 0 && hit < 0.3 ? 9 * (1 - hit / 0.3) : 0;
+  if (pIn > 0 && gone > 0) {
+    g.save(); g.translate(shake * Math.sin(lt * 90), shake * Math.cos(lt * 77) + 70 * pOut);
+    drawPatent(g, 540, lerp(1180, 870, pIn), 0.9 + 0.1 * pIn, -0.05, gone);
+    const p = seg(lt, tExp - 0.14, tExp + 0.02), kk = lerp(2.8, 1, p * p) * (hit > 0.02 ? 1 + 0.06 * Math.max(0, 1 - (hit - 0.02) / 0.2) : 1);
+    drawStamp(g, 520, 960, kk, -0.2, clamp(p * 2) * gone);
+    g.restore();
+  }
+  // no royalties: $0
+  const kp = back(seg(lt, tEng - 0.1, tEng + 0.25)), kcoin = back(seg(lt, tEarn - 0.12, tEarn + 0.28));
+  if (kp > 0) { g.save(); g.translate(540, 612); g.scale(1.45, 1.45); drawPill(g, 0, 0, 'ROYALTIES', kp, C.cyan); g.restore(); }
+  drawCoin(g, 540, 842, 122, { k: kcoin, spin: lt < tCent ? (tCent - lt) * 11 : 0, slash: seg(lt, tCent - 0.02, tCent + 0.32) });
+  const kz = back(seg(lt, tCent + 0.02, tCent + 0.38));
+  drawBigWord(g, 540, 1205, '$0', 250, kz, 1, 'Space Grotesk');
+  if (kz > 0) { sparkle(g, 800, 1040, 20 * kz * (0.8 + 0.2 * Math.sin(lt * 6)), C.gold0); }
+  const fl = 0.3 * (1 - seg(lt, tCent, tCent + 0.3));
+  if (fl > 0 && lt >= tCent) { g.fillStyle = `rgba(255,236,190,${fl})`; g.fillRect(0, 0, W, H); }
+}
+
+// ---------- the TechQissa logo and outro (shared with every episode) ----------
+// 8. This is TechQissa. Stories behind the technology we use every day.
+const TRACES = [[[0, 45], [0, -148]], [[-80, 30], [-80, -60], [-158, -138]], [[80, 30], [80, -60], [158, -138]]];
+const NODES = [[0, -176, 25], [-178, -158, 23], [178, -158, 23]];
+function drawMarkAnim(g, cx, cy, s, pb, pt, pn, lt) {
+  g.save(); g.translate(cx, cy); g.scale(s, s);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  const page = (side, dy, grow) => {
+    g.beginPath();
+    g.moveTo(0, 40 + dy);
+    g.quadraticCurveTo(-100 * side, -5 + dy, -(215 + grow) * side, 20 + dy);
+    g.lineTo(-(215 + grow) * side, 165 + dy + grow);
+    g.quadraticCurveTo(-100 * side, 140 + dy + grow, 0, 190 + dy + grow);
+    g.closePath();
+  };
+  if (pb > 0) {
+    g.save(); g.globalAlpha *= clamp(pb);
+    g.translate(0, 110); g.scale(0.8 + 0.2 * pb, 0.8 + 0.2 * pb); g.translate(0, -110);
+    for (const side of [1, -1]) { page(side, 16, 8); g.fillStyle = '#9a6a24'; g.fill(); }
+    const pg = gold(g, -10, 200);
+    for (const side of [1, -1]) {
+      page(side, 0, 0); g.fillStyle = pg; g.fill();
+      g.strokeStyle = 'rgba(10,20,36,0.3)'; g.lineWidth = 7;
+      for (let k = 0; k < 3; k++) {
+        g.beginPath(); g.moveTo(-30 * side, 70 + 30 * k);
+        g.quadraticCurveTo(-105 * side, 36 + 30 * k, -188 * side, 56 + 30 * k); g.stroke();
+      }
+    }
+    g.strokeStyle = 'rgba(90,60,20,0.6)'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(0, 42); g.lineTo(0, 188); g.stroke();
+    g.restore();
+  }
+  if (pt > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 13;
+    TRACES.forEach(tr => partialLine(g, tr, pt));
+    g.restore();
+  }
+  if (pn > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 10;
+    for (const [x, y, r] of NODES) { g.beginPath(); g.arc(x, y, r * pn, 0, TAU); g.fillStyle = C.navy; g.fill(); g.stroke(); }
+    g.restore();
+    for (const [x, y] of NODES) { g.beginPath(); g.arc(x, y, 8 * pn, 0, TAU); g.fillStyle = C.cyan; g.fill(); }
+    sparkle(g, -100, -222, 22 * pn * (0.8 + 0.2 * Math.sin(lt * 3)), C.gold0);
+    sparkle(g, 112, -250, 15 * pn * (0.8 + 0.2 * Math.sin(lt * 3 + 2)), C.gold0);
+  }
+  g.restore();
+}
+function sOutro(g, lt, s) {
+  const gl = easeOut(seg(lt, 0, 1));
+  const hg = g.createRadialGradient(540, 690, 40, 540, 690, 600);
+  hg.addColorStop(0, `rgba(98,214,232,${0.13 * gl})`); hg.addColorStop(1, 'rgba(98,214,232,0)');
+  g.fillStyle = hg; g.fillRect(0, 0, W, H);
+  drawMarkAnim(g, 540, 690, 1.1, easeOut(seg(lt, 0, 0.5)), ease(seg(lt, 0.35, 1.0)), back(seg(lt, 0.9, 1.25)), lt);
+  const tq = s.Wf('techqissa'), kw = easeOut(seg(lt, tq - 0.25, tq + 0.35));
+  if (kw > 0) {
+    g.save(); g.globalAlpha = kw; g.translate(0, 30 * (1 - kw));
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    g.font = font(700, 132, 'Space Grotesk'); const tw = g.measureText('Tech').width;
+    g.font = font(700, 136, 'Playfair Display'); const qw = g.measureText('Qissa').width;
+    const x0 = 540 - (tw + 8 + qw) / 2, base = 1150;
+    g.font = font(700, 132, 'Space Grotesk');
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.45)'; g.shadowBlur = 26; g.fillStyle = C.cyan; g.fillText('Tech', x0, base); g.restore();
+    g.font = font(700, 136, 'Playfair Display'); g.fillStyle = gold(g, base - 105, base + 15);
+    g.fillText('Qissa', x0 + tw + 8, base);
+    g.strokeStyle = 'rgba(212,168,79,0.7)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(540 - 120 * kw, base + 38); g.lineTo(540 + 120 * kw, base + 38); g.stroke();
+    g.restore();
+  }
+  const words = s.line.phrases[1].idx.map(i => s.line.words[i]);
+  g.save(); g.font = font(500, 48, 'Space Grotesk'); g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width;
+  [words.slice(0, 4), words.slice(4)].forEach((row, ri) => {
+    const txt = row.map(w => w.w.replace(/\.$/, '')), widths = txt.map(t => g.measureText(t).width);
+    let x = 540 - (widths.reduce((a, b) => a + b, 0) + sp * (row.length - 1)) / 2;
+    row.forEach((w, i) => {
+      const a = easeOut(seg(lt, w.t0 - s.t0 - 0.05, w.t0 - s.t0 + 0.25));
+      g.globalAlpha = a; g.fillStyle = 'rgba(244,233,208,0.92)';
+      g.fillText(txt[i], x, 1258 + ri * 66 + 12 * (1 - a));
+      x += widths[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// split: how many words each caption chunk holds, so names and phrases stay together
+const CFG = {
+  hook: { draw: sHook, cap: true, split: [3, 2, 4, 3, 4, 2] },
+  build: { draw: sBuild, cap: true, tr: 'fade', split: [2, 2, 3, 2, 3, 3, 3] },
+  name: { draw: sName, cap: true, tr: 'fade', split: [3, 3, 3, 3] },
+  demo: { draw: sDemo, cap: true, tr: 'fade', split: [2, 3, 3, 4, 2, 3, 2] },
+  payoff: { draw: sPayoff, cap: true, tr: 'fade', split: [4, 3, 2, 2, 2, 2, 3] },
+  outro: { draw: sOutro, cap: false, tr: 'fade', still: true },
+};
+SCN.forEach(s => { s.cfg = CFG[s.id]; });
+
+// ---------- captions ----------
+const SMALL = new Set(['a', 'an', 'the', 'of', 'on', 'in', 'is', 'with', 'and', 'to', 'into', 'this', 'every', 'for']);
+function buildChunks(s) {
+  const words = s.line.words;
+  let out = [];
+  if (s.cfg.split) {
+    let i = 0;
+    for (const n of s.cfg.split) { out.push(words.slice(i, i + n).map((_, k) => i + k)); i += n; }
+    if (i !== words.length) throw new Error('caption split does not cover ' + s.id);
+  } else {
+    s.line.phrases.forEach(ph => {
+      let cur = [];
+      ph.idx.forEach(i => {
+        const len = cur.reduce((a, j) => a + words[j].w.length + 1, 0) + words[i].w.length;
+        if (cur.length && (cur.length >= 3 || len > 17)) {
+          const moved = [];
+          while (cur.length > 1 && SMALL.has(norm(words[cur[cur.length - 1]].w))) moved.unshift(cur.pop());
+          out.push(cur); cur = moved;
+        }
+        cur.push(i);
+      });
+      if (cur.length) out.push(cur);
+    });
+  }
+  return out.map(idx => ({ idx, t0: words[idx[0]].t0 - 0.06 })).map((c, n, arr) => {
+    const last = words[c.idx[c.idx.length - 1]];
+    c.t1 = n < arr.length - 1 ? Math.min(arr[n + 1].t0, last.t1 + 0.6) : last.t1 + 0.45;
+    c.gap = n === arr.length - 1 || arr[n + 1].t0 > c.t1 + 1e-6;
+    return c;
+  });
+}
+SCN.forEach(s => { s.chunks = s.cfg.cap ? buildChunks(s) : []; });
+function drawCaptions(g, t) {
+  for (const s of SCN) for (const c of s.chunks) if (t >= c.t0 && t < c.t1) drawChunk(g, s, c, t);
+}
+function drawChunk(g, s, c, t) {
+  const words = c.idx.map(i => s.line.words[i]);
+  g.save();
+  g.font = font(700, 74, 'Space Grotesk'); g.textBaseline = 'middle'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width, ws = words.map(w => g.measureText(w.w).width);
+  const total = ws.reduce((a, b) => a + b, 0) + sp * (words.length - 1);
+  let lines = [words.map((w, i) => i)];
+  if (total > 860 && words.length > 1) {
+    let best = 1, diff = Infinity;
+    for (let k = 1; k < words.length; k++) {
+      const a = ws.slice(0, k).reduce((x, y) => x + y, 0), b = total - a - sp;
+      if (Math.abs(a - b) < diff) { diff = Math.abs(a - b); best = k; }
+    }
+    lines = [lines[0].slice(0, best), lines[0].slice(best)];
+  }
+  const pop = 0.9 + 0.1 * back(seg(t, c.t0, c.t0 + 0.18));
+  g.globalAlpha = easeOut(seg(t, c.t0, c.t0 + 0.1)) * (c.gap ? 1 - seg(t, c.t1 - 0.08, c.t1) : 1);
+  g.translate(540, 1330); g.scale(pop, pop);
+  lines.forEach((ln, li) => {
+    const lw = ln.reduce((a, i) => a + ws[i], 0) + sp * (ln.length - 1);
+    let x = -lw / 2;
+    const y = (li - (lines.length - 1) / 2) * 90;
+    ln.forEach(i => {
+      const w = words[i], next = i < words.length - 1 ? words[i + 1].t0 : w.t1 + 0.3;
+      g.lineJoin = 'round'; g.lineWidth = 14; g.strokeStyle = 'rgba(4,9,18,0.92)';
+      g.shadowColor = 'rgba(0,0,0,0.5)'; g.shadowBlur = 16; g.strokeText(w.w, x, y);
+      g.shadowBlur = 0;
+      g.fillStyle = t >= w.t0 && t < next ? C.gold0 : '#ffffff'; g.fillText(w.w, x, y);
+      x += ws[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// ---------- title: big over the first scene, then a header ----------
+function drawTitle(g, t) {
+  const k = ease(seg(t, S.build.t0 - 0.35, S.build.t0 + 0.5)), out = 1 - seg(t, S.outro.t0 - 0.2, S.outro.t0 + 0.3);
+  if (out <= 0) return;
+  const sc = lerp(1, 0.4, k);
+  g.save(); g.globalAlpha = out; g.translate(540, lerp(470, 226, k)); g.scale(sc, sc);
+  if (k > 0) {           // a dark badge that grows in as the title settles into the header
+    g.save(); g.globalAlpha = out * k;
+    g.fillStyle = 'rgba(7,14,28,0.9)'; rrect(g, -525, -205, 1050, 335, 75); g.fill();
+    g.strokeStyle = 'rgba(248,220,147,0.32)'; g.lineWidth = 5; g.stroke();
+    g.restore();
+  }
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.font = font(700, 50, 'Space Grotesk'); g.letterSpacing = '16px';
+  g.fillStyle = C.cyan; g.fillText('THE FIRST', 8, -112);
+  g.letterSpacing = '0px';
+  let size = 150; g.font = font(700, size, 'Playfair Display');
+  while (g.measureText('Computer Mouse').width > 940 && size > 60) { size -= 4; g.font = font(700, size, 'Playfair Display'); }
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 24; g.shadowOffsetY = 6;
+  g.fillStyle = gold(g, -80, 30); g.fillText('Computer Mouse', 0, 40);
+  g.restore();
+}
+
+// ---------- compositing ----------
+const LA = newLayer(), LB = newLayer(), XF = 0.4;
+function renderScene(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(BG, 0, 0);
+  drawDust(ctx, t);
+  const active = [];
+  SCN.forEach((s, i) => {
+    const fin = i > 0 && s.cfg.tr === 'fade' ? XF / 2 : 0;
+    const fout = i < SCN.length - 1 && SCN[i + 1].cfg.tr === 'fade' ? XF / 2 : 0;
+    if (t < s.t0 - fin || t >= s.t1 + fout) return;
+    let a = 1;
+    if (fin && t < s.t0 + fin) a = Math.min(a, ease((t - s.t0 + fin) / (2 * fin)));
+    if (fout && t > s.t1 - fout) a = Math.min(a, 1 - ease((t - s.t1 + fout) / (2 * fout)));
+    active.push([s, a]);
+  });
+  active.forEach(([s, a], n) => {
+    const L = n === 0 ? LA : LB, g = L.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, W, H);
+    g.save();
+    if (!s.cfg.still) {                       // a slow push-in keeps every scene alive
+      const z = 1 + 0.035 * seg(t - s.t0, 0, s.L);
+      g.translate(0, -40); g.translate(540, 960); g.scale(z, z); g.translate(-540, -960);
+    }
+    s.cfg.draw(g, t - s.t0, s);
+    g.restore();
+    ctx.globalAlpha = a; ctx.drawImage(L, 0, 0); ctx.globalAlpha = 1;
+  });
+  drawTitle(ctx, t);
+  ctx.drawImage(VIG, 0, 0);
+  { const fi = Math.floor(t * 30 + 1e-6); ctx.drawImage(GRAIN, -((fi * 53) % 256), -((fi * 97) % 256)); }
+  drawCaptions(ctx, t);
+  for (const s of SCN) {
+    if (s.cfg.tr === 'flash' && t >= s.t0 && t < s.t0 + 0.4) {
+      ctx.fillStyle = `rgba(${s.cfg.flash || '255,246,225'},${0.8 * (1 - seg(t, s.t0, s.t0 + 0.4))})`; ctx.fillRect(0, 0, W, H);
+    }
+  }
+  const end = seg(t, DURATION - 0.7, DURATION);
+  if (end > 0) { ctx.globalAlpha = end; ctx.drawImage(BG, 0, 0); ctx.globalAlpha = 1; }
+}
+
+// ---------- sound cues (audio/mix.py turns these into the soundtrack) ----------
+function sfxEvents() {
+  const ev = [];
+  const at = (s, lt, k, extra) => ev.push(Object.assign({ t: +(s.t0 + lt).toFixed(3), k }, extra || {}));
+  const Hk = S.hook, B = S.build, N = S.name, D = S.demo, P = S.payoff, O = S.outro;
+  // hook: the wooden mouse, a knock on wood, a coin that does not count
+  at(Hk, 0.1, 'tok');
+  at(Hk, Hk.Wf('wood') - 0.04, 'tok', { v: 1 });
+  at(Hk, Hk.Wf('wood') + 0.2, 'tok', { v: 2 });
+  at(Hk, Hk.Wf('wood') - 0.08, 'shimmer');
+  at(Hk, Hk.Wf('earned') - 0.1, 'coin');
+  at(Hk, Hk.Wf('cent') - 0.02, 'nope');
+  at(Hk, Hk.Wf('from') - 0.05, 'pop', { v: 2 });
+  at(Hk, Hk.L - 0.5, 'swell', { d: 0.5 });
+  // build: the year, two builders, the mouse, its button and its wheels
+  [0, 1, 2, 3].forEach(i => at(B, B.Wf('1964') - 0.12 + i * 0.09, 'flap', { v: i }));
+  at(B, B.Wf('douglas') - 0.12, 'pop', { v: 1 });
+  at(B, B.Wf('bill') - 0.12, 'pop', { v: 2 });
+  at(B, B.Wf('douglas') + 0.02, 'blip', { v: 3 });
+  at(B, B.Wf('bill') + 0.02, 'blip', { v: 5 });
+  at(B, B.Wf('built') - 0.1, 'tok', { v: 3 });
+  at(B, B.Wf('built') + 0.05, 'shimmer', { v: 1 });
+  at(B, B.Wf('wooden'), 'tok', { v: 1 });
+  at(B, B.Wf('wooden') + 0.24, 'tok', { v: 2 });
+  at(B, B.Wf('one') - 0.05, 'pop', { v: 3 });
+  at(B, B.Wf('button') - 0.04, 'mclick');
+  at(B, B.Wf('two') - 0.3, 'whoosh', { d: 0.4, v: 4 });
+  at(B, B.Wf('two') - 0.05, 'pop', { v: 1 });
+  at(B, B.Wf('two') + 0.15, 'roll', { v: 0 });
+  at(B, B.Wf('two') + 0.35, 'roll', { v: 1 });
+  // name: the cord is a tail
+  at(N, 0.02, 'whoosh', { d: 0.4, v: 5 });
+  at(N, N.Wf('like') - 0.12, 'pop', { v: 2 });
+  at(N, N.Wf('tail') - 0.1, 'pop', { v: 1 });
+  at(N, N.Wf('mouse') - 0.08, 'squeak');
+  at(N, N.Wf('mouse') - 0.04, 'shimmer', { v: 2 });
+  // demo: a live show, then applause
+  [0, 1, 2, 3].forEach(i => at(D, D.Wf('1968') - 0.12 + i * 0.09, 'flap', { v: i }));
+  at(D, 0.15, 'whoosh', { d: 0.5, v: 6 });
+  at(D, D.Wf('1968') + 0.45, 'pop', { v: 1 });
+  at(D, 1.15, 'blip', { v: 2 });
+  at(D, 1.95, 'blip', { v: 5 });
+  at(D, D.Wf('mother') - 0.25, 'swell', { d: 0.4 });
+  at(D, D.Wf('mother') - 0.1, 'pop', { v: 3 });
+  at(D, D.Wf('mother') - 0.05, 'applause', { d: 2.0 });
+  at(D, D.Wf('mother') + 0.1, 'shimmer', { v: 3 });
+  // payoff: mice everywhere, an expired patent, no money
+  at(P, 0.08, 'tok', { v: 3 });
+  for (let i = 0; i < 12; i++) {
+    const ti = P.Wf('mice') - 0.1 + (P.Wf('desk') - 0.06 - (P.Wf('mice') - 0.1)) * (hash(i + 31) * 0.55 + i / 11 * 0.45);
+    at(P, ti + 0.02, 'pop', { v: i });
+  }
+  at(P, P.Wf('patent') - 0.4, 'whoosh', { d: 0.5, v: 7 });
+  at(P, P.Wf('expired') - 0.03, 'stamp');
+  at(P, P.Wf('expired') + 0.5, 'whoosh', { d: 0.4, v: 8 });
+  at(P, P.Wf('engelbart') - 0.1, 'pop', { v: 1 });
+  at(P, P.Wf('earned') - 0.12, 'coin');
+  at(P, P.Wf('cent') - 0.02, 'thud');
+  at(P, P.Wf('cent') + 0.05, 'womp');
+  at(P, P.Wf('cent') + 0.04, 'pop', { v: 3 });
+  at(O, 0.05, 'chime');
+  at(O, 1.0, 'shimmer', { v: 2 });
+  return ev.sort((a, b) => a.t - b.t);
+}
+function musicCues() {
+  const Hk = S.hook, B = S.build, N = S.name, D = S.demo, P = S.payoff;
+  return [[0, 'Cmaj7'], [Hk.t0 + Hk.P(1), 'G7'], [B.t0, 'Am7'], [B.t0 + B.P(2), 'Fmaj7'], [N.t0, 'Dm7'], [N.t0 + N.P(1), 'G7'],
+    [D.t0, 'Cmaj7'], [D.t0 + D.P(2), 'Fmaj7'], [P.t0, 'Am7'], [P.t0 + P.P(1), 'Dm7'], [P.t0 + P.P(2), 'G7'], [S.outro.t0, 'Cmaj7']]
+    .map(([t, chord]) => ({ t: +t.toFixed(3), chord }));
+}
+
+window.DURATION = DURATION;
+window.renderFrame = t => { renderScene(t); return cv.toDataURL('image/png'); };
+window.cues = () => ({ duration: DURATION, events: sfxEvents(), music: musicCues() });
+window.ready = (async () => {
+  await Promise.all([
+    document.fonts.load(font(500, 40, 'Space Grotesk'), 'Stories'),
+    document.fonts.load(font(700, 40, 'Space Grotesk'), 'THE FIRST DOUGLAS ENGELBART ROYALTIES EXPIRED 1987 ¢ $0 =?'),
+    document.fonts.load(font(700, 40, 'Playfair Display'), 'Computer Mouse WHY? $0 No. 3,541,541 UNITED STATES PATENT OFFICE'),
+    document.fonts.load(font(400, 40, 'VT323'), 'LIVE'),
+  ]);
+  buildBackground();
+})();
+
+if (!RENDER) {        // live preview: loops silently; click to play from the start with sound
+  const audio = new Audio('audio/mix.wav');
+  audio.onerror = () => { if (!audio.src.endsWith('narration.wav')) audio.src = 'audio/narration.wav'; };
+  const start = performance.now();
+  cv.addEventListener('click', () => { if (audio.paused) { audio.currentTime = 0; audio.play(); } else audio.pause(); });
+  const loop = () => {
+    renderScene(audio.paused ? ((performance.now() - start) / 1000) % DURATION : audio.currentTime);
+    requestAnimationFrame(loop);
+  };
+  window.ready.then(loop);
+}
+</script>
+</body>
+</html>

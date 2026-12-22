@@ -1,0 +1,41 @@
+{
+ "duration": 34.652,
+ "segments": [
+  {
+   "id": "hook",
+   "caption": "The very first computer mouse was made of wood. And its inventor never earned a cent from it.",
+   "start": 0.3,
+   "end": 5.461
+  },
+  {
+   "id": "build",
+   "caption": "In 1964, Douglas Engelbart and Bill English built it: a wooden block, with one button and two wheels.",
+   "start": 5.911,
+   "end": 12.809
+  },
+  {
+   "id": "name",
+   "caption": "The cord looked like a tail, so they called it a mouse.",
+   "start": 13.509,
+   "end": 16.162
+  },
+  {
+   "id": "demo",
+   "caption": "In 1968, Engelbart showed it to the world in a live demo, now called the mother of all demos.",
+   "start": 16.762,
+   "end": 22.869
+  },
+  {
+   "id": "payoff",
+   "caption": "But by the time mice were on every desk, the patent had expired. Engelbart never earned a cent.",
+   "start": 23.319,
+   "end": 28.942
+  },
+  {
+   "id": "outro",
+   "caption": "This is TechQissa. Stories behind the technology we use every day.",
+   "start": 29.492,
+   "end": 33.652
+  }
+ ]
+}
