@@ -229,8 +229,8 @@ def plucks(cues, total):
 
 _ALL = (tok, mclick, roll, squeak, coin, nope, thud, stamp, womp, applause,
         blip, whoosh, swell, pop, flap, ding, shimmer, chime, key, mail)
-# the effects are measured against the voice (see the README); these gains keep the loudest ones
-# about 8 dB under the narration so they never compete with it
+# the effects were measured against the voice (loudest 50 ms windows vs. the speech median); these gains keep
+# the loudest ones roughly 5-7 dB under it so they never compete with the narration
 GAIN = {"pop": 0.56, "thud": 0.35, "chime": 0.6, "ding": 0.65, "mail": 0.72, "whoosh": 0.74}
 SOUNDS = {f.__name__: (lambda fn, g: (lambda **kw: g * fn(**kw)))(f, GAIN.get(f.__name__, 1.0)) for f in _ALL}
 
