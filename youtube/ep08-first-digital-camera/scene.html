@@ -1,0 +1,1287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The first digital camera</title>
+<style>
+  @font-face { font-family: "Space Grotesk"; font-weight: 500; src: url(fonts/SpaceGrotesk-Medium.woff2) format("woff2"); }
+  @font-face { font-family: "Space Grotesk"; font-weight: 700; src: url(fonts/SpaceGrotesk-Bold.woff2) format("woff2"); }
+  @font-face { font-family: "Playfair Display"; font-weight: 700; src: url(fonts/PlayfairDisplay-Bold.woff2) format("woff2"); }
+  html, body { margin: 0; height: 100%; background: #05090f; }
+  body { display: grid; place-items: center; }
+  canvas { max-height: 100vh; max-width: 100vw; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="timings.js"></script>
+<script>
+// TechQissa, episode 8: "The first digital camera". A 1080x1920 YouTube Short that opens with a question.
+// Each frame is a pure function of time, so the page plays live or renders frame by frame.
+// Every scene has its own colour world (violet, amber, teal, crimson, sky blue); only the logo outro is navy.
+'use strict';
+const W = 1080, H = 1920, DURATION = Math.ceil(TIMINGS.duration * 10) / 10;
+const RENDER = new URLSearchParams(location.search).has('render');
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const C = {
+  gold0: '#f8dc93', gold1: '#d49a3a', cyan: '#62d6e8', cream: '#f4e9d0', navy: '#0a1424', sun: '#ffd84a', plum: '#2a0f4a',
+};
+const TAU = Math.PI * 2;
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = x => (x = clamp(x), x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const easeOut = x => 1 - Math.pow(1 - clamp(x), 3);
+const back = x => { x = clamp(x); const c = 1.70158; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+function rng(a) {
+  return () => {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const font = (w, s, f) => `${w} ${s}px "${f}"`;
+function gold(g, y0, y1) {
+  const gr = g.createLinearGradient(0, y0, 0, y1);
+  gr.addColorStop(0, C.gold0); gr.addColorStop(1, C.gold1);
+  return gr;
+}
+function mixHex(a, b, k) {                       // blend two #rrggbb colours
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const [r1, g1, b1] = p(a), [r2, g2, b2] = p(b);
+  return `rgb(${Math.round(lerp(r1, r2, k))},${Math.round(lerp(g1, g2, k))},${Math.round(lerp(b1, b2, k))})`;
+}
+function mixHexRaw(a, b, k) {                    // like mixHex, but returns #rrggbb
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const [r1, g1, b1] = p(a), [r2, g2, b2] = p(b), q = v => Math.round(v).toString(16).padStart(2, '0');
+  return '#' + q(lerp(r1, r2, k)) + q(lerp(g1, g2, k)) + q(lerp(b1, b2, k));
+}
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function newLayer() { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }
+function sparkle(g, x, y, r, color) {
+  if (r <= 0) return;
+  g.beginPath(); g.moveTo(x, y - r);
+  g.quadraticCurveTo(x, y, x + r, y); g.quadraticCurveTo(x, y, x, y + r);
+  g.quadraticCurveTo(x, y, x - r, y); g.quadraticCurveTo(x, y, x, y - r);
+  g.fillStyle = color; g.fill();
+}
+function checkMark(g, x, y, s, color, lw) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = color; g.lineWidth = lw / s; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-0.36, 0.02); g.lineTo(-0.11, 0.27); g.lineTo(0.38, -0.28); g.stroke();
+  g.restore();
+}
+function partialLine(g, pts, f) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let left = total * clamp(f);
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length && left > 0; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], d = Math.hypot(x1 - x0, y1 - y0), u = Math.min(1, left / d);
+    g.lineTo(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u); left -= d;
+  }
+  g.stroke();
+}
+function drawPill(g, x, y, text, k, color = C.gold0, size = 34) {
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.font = font(700, size, 'Space Grotesk'); g.letterSpacing = (size * 0.12) + 'px';
+  const w = g.measureText(text).width + size * 1.65, h = size * 2.12;
+  g.shadowColor = 'rgba(20,0,40,0.35)'; g.shadowBlur = 16; g.shadowOffsetY = 6;
+  g.fillStyle = 'rgba(42,15,74,0.94)'; rrect(g, -w / 2, -h / 2, w, h, h / 2); g.fill(); g.shadowColor = 'transparent';
+  g.strokeStyle = color; g.lineWidth = 3; g.stroke();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, size * 0.06, size * 0.09);
+  g.letterSpacing = '0px'; g.restore();
+}
+// a speech bubble centred on the origin, with its tail at the bottom left (side -1) or right (1)
+function bubblePath(g, w, h, r, side, tail = 1) {
+  const x0 = -w / 2, y0 = -h / 2, x1 = w / 2, y1 = h / 2, tw = 36 * tail, td = 62 * tail;
+  const bx = side * (w / 2 - r - tw);
+  g.beginPath();
+  g.moveTo(x0 + r, y0);
+  g.arcTo(x1, y0, x1, y1, r);
+  g.arcTo(x1, y1, x0, y1, r);
+  g.lineTo(bx + tw, y1); g.lineTo(bx + side * tw * 1.2, y1 + td); g.lineTo(bx - tw, y1);
+  g.arcTo(x0, y1, x0, y0, r);
+  g.arcTo(x0, y0, x1, y0, r);
+  g.closePath();
+}
+// a split-flap digit (from episode 5), now on a plum board
+function drawFlap(g, x, y, w, h, from, to, f) {
+  const face = (d, top, sy = 1) => {
+    g.save(); g.translate(x, y); g.scale(1, sy);
+    g.beginPath(); top ? g.rect(-w / 2, -h / 2, w, h / 2) : g.rect(-w / 2, 0, w, h / 2); g.clip();
+    g.fillStyle = top ? '#3a1768' : '#2e1155'; rrect(g, -w / 2, -h / 2, w, h, 18); g.fill();
+    g.fillStyle = C.cream; g.font = font(700, h * 0.72, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (d === '1') {                       // this font's "1" is all flag and no foot; draw a plainer one so the year reads at a glance
+      const sz = h * 0.72, ch = sz * 0.7, sw = sz * 0.13, top = h * 0.04 - ch / 2 - 1, xs = sz * 0.05;
+      g.fillRect(xs - sw / 2, top, sw, ch); g.fillRect(xs - sz * 0.21, top + ch - sw * 0.85, sz * 0.42, sw * 0.85);
+      g.beginPath(); g.moveTo(xs, top + sw * 0.55); g.lineTo(xs - sz * 0.25, top + sz * 0.21);
+      g.lineWidth = sw * 0.95; g.lineCap = 'butt'; g.strokeStyle = C.cream; g.stroke();
+    } else g.fillText(d, 0, h * 0.04);
+    g.restore();
+  };
+  g.save(); g.shadowColor = 'rgba(30,0,50,0.5)'; g.shadowBlur = 24; g.shadowOffsetY = 10;
+  g.fillStyle = '#2e1155'; rrect(g, x - w / 2, y - h / 2, w, h, 18); g.fill(); g.restore();
+  face(f > 0 ? to : from, true);
+  face(f >= 1 ? to : from, false);
+  if (f > 0 && f < 0.5) face(from, true, 1 - 2 * f);
+  if (f >= 0.5 && f < 1) face(to, false, 2 * f - 1);
+  g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(x - w / 2, y - 2, w, 4);
+}
+// a person: a plain silhouette on a disc (faceless on purpose)
+function drawAvatar(g, x, y, s, color, ring, a = 1, disc = '#3a1366') {
+  if (s <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  g.shadowColor = 'rgba(20,0,40,0.4)'; g.shadowBlur = 24; g.shadowOffsetY = 10;
+  g.beginPath(); g.arc(0, 0, 130, 0, TAU); g.fillStyle = disc; g.fill(); g.shadowColor = 'transparent';
+  g.save(); g.clip();
+  g.fillStyle = color;
+  g.beginPath(); g.arc(0, -30, 50, 0, TAU); g.fill();
+  g.beginPath(); g.moveTo(-100, 130); g.bezierCurveTo(-100, 50, -60, 36, 0, 36); g.bezierCurveTo(60, 36, 100, 50, 100, 130); g.closePath(); g.fill();
+  g.restore();
+  g.lineWidth = 9; g.strokeStyle = ring; g.beginPath(); g.arc(0, 0, 130, 0, TAU); g.stroke();
+  g.restore();
+}
+function drawNameTag(g, x, y, k, name, role, a = 1) {
+  if (k <= 0 || a <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k); g.globalAlpha *= a;
+  g.font = font(700, 32, 'Space Grotesk'); g.letterSpacing = '3px';
+  const w1 = g.measureText(name).width;
+  g.font = font(700, 21, 'Space Grotesk'); g.letterSpacing = '6px';
+  const w2 = g.measureText(role).width, w = Math.max(w1, w2) + 56;
+  g.shadowColor = 'rgba(20,0,40,0.4)'; g.shadowBlur = 18; g.shadowOffsetY = 8;
+  g.fillStyle = 'rgba(42,15,74,0.95)'; rrect(g, -w / 2, -46, w, 92, 26); g.fill(); g.shadowColor = 'transparent';
+  g.strokeStyle = C.sun; g.lineWidth = 3; g.stroke();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = font(700, 32, 'Space Grotesk'); g.letterSpacing = '3px'; g.fillStyle = C.cream; g.fillText(name, 2, -11);
+  g.font = font(700, 21, 'Space Grotesk'); g.letterSpacing = '6px'; g.fillStyle = '#7df9ff'; g.fillText(role, 3, 24);
+  g.letterSpacing = '0px'; g.restore();
+}
+
+// ---------- when things are said ----------
+// narrate.py measures when every word is spoken (timings.json "words"), and buildLine uses those times.
+// Without them (older episodes) each line is split into phrases at its punctuation, phrase edges snap to the
+// pauses that audio/align.py found in the voice, and words share a phrase in proportion to their length.
+const IDS = ['hook', 'build', 'pixels', 'twist', 'payoff', 'outro'];
+function wordWeight(w) {
+  const core = w.replace(/[^A-Za-z0-9#]/g, '');
+  const digits = core.replace(/\D/g, '').length;   // numbers are read out in full
+  return (digits ? digits * 3 + 3 : 0) + (core.length - digits) + 1.5;
+}
+function buildLine(s) {
+  const words = s.caption.split(/\s+/);
+  const groups = [[]];
+  words.forEach((w, i) => {
+    groups[groups.length - 1].push(i);
+    if (i < words.length - 1 && /[,.:;!?…]["”’]?$/.test(w)) groups.push([]);
+  });
+  if (s.words) {                       // the voice reported when each word is spoken (audio/narrate.py): use it as it is
+    if (s.words.length !== words.length) throw new Error(`${s.id}: ${s.words.length} timed words for ${words.length} caption words`);
+    const out = words.map((w, i) => ({ w, t0: s.words[i][0], t1: s.words[i][1], ph: groups.findIndex(p => p.includes(i)) }));
+    return { words: out, phrases: groups.map((p, k) => ({ t0: out[p[0]].t0, t1: out[p[p.length - 1]].t1, idx: p })) };
+  }
+  const gw = groups.map(p => p.reduce((a, i) => a + wordWeight(words[i]), 0));
+  const GAP = 4, total = gw.reduce((a, b) => a + b, 0) + GAP * (groups.length - 1);
+  const span = s.end - s.start, pauses = s.pauses || [];
+  const bounds = [];
+  let from = s.start, cum = 0, used = -1;
+  groups.forEach((p, k) => {
+    cum += gw[k];
+    if (k === groups.length - 1) { bounds.push([from, s.end]); return; }
+    const expect = s.start + span * (cum + GAP * k + GAP / 2) / total;
+    let best = -1, score = Infinity;
+    pauses.forEach(([a, b], j) => {
+      const d = Math.abs((a + b) / 2 - expect), sc = d - 0.6 * (b - a);
+      if (j > used && d < 0.9 && sc < score) { score = sc; best = j; }
+    });
+    if (best >= 0) { bounds.push([from, pauses[best][0]]); from = pauses[best][1]; used = best; }
+    else { bounds.push([from, expect - 0.08]); from = expect + 0.08; }
+  });
+  const out = [];
+  groups.forEach((p, k) => {
+    const [a, b] = bounds[k], sw = p.reduce((x, i) => x + wordWeight(words[i]), 0);
+    let acc = 0;
+    p.forEach(i => {
+      const t0 = a + (b - a) * acc / sw;
+      acc += wordWeight(words[i]);
+      out[i] = { w: words[i], t0, t1: a + (b - a) * acc / sw, ph: k };
+    });
+  });
+  return { words: out, phrases: bounds.map(([a, b], k) => ({ t0: a, t1: b, idx: groups[k] })) };
+}
+const norm = w => w.toLowerCase().replace(/[^a-z0-9#]/g, '');
+// Word times measured from the voice where it runs words together (none needed yet).
+const WORDFIX = {};
+function fixLine(id, line) {
+  for (const [i, [a, b]] of Object.entries(WORDFIX[id] || {})) Object.assign(line.words[i], { t0: a, t1: b });
+  line.phrases.forEach(ph => {
+    ph.t0 = Math.min(...ph.idx.map(i => line.words[i].t0)); ph.t1 = Math.max(...ph.idx.map(i => line.words[i].t1));
+  });
+  return line;
+}
+const SCN = IDS.map((id, i) => {
+  const sg = TIMINGS.segments[i];
+  if (sg.id !== id) throw new Error('timings out of order: ' + sg.id);
+  return { id, seg: sg, line: fixLine(id, buildLine(sg)), t0: i === 0 ? 0 : sg.start - 0.22 };
+});
+SCN.forEach((s, i) => {
+  s.t1 = i < SCN.length - 1 ? SCN[i + 1].t0 : DURATION;
+  s.L = s.t1 - s.t0;
+  // the scene's own line, in scene-local seconds
+  s.P = k => s.line.phrases[k].t0 - s.t0;
+  s.PE = k => s.line.phrases[k].t1 - s.t0;
+  s.W = k => s.line.words[k].t0 - s.t0;
+  s.Wf = word => {
+    const i = s.line.words.findIndex(w => norm(w.w) === word);
+    if (i < 0) throw new Error(`no "${word}" in ${s.id}`);
+    return s.W(i);
+  };
+});
+const S = Object.fromEntries(SCN.map(s => [s.id, s]));
+
+// ---------- the navy backdrop of the logo outro, dust, vignette, film grain ----------
+const BG = newLayer(), VIG = newLayer(), GRAIN = document.createElement('canvas');
+function buildBackground() {
+  const g = BG.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#173159'); gr.addColorStop(0.5, '#0f2244'); gr.addColorStop(1, '#091428');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  const rnd = rng(11);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (let i = 0; i < 40; i++) {           // faint circuit traces at the edges
+    const left = i % 2 === 0, dir = left ? 1 : -1;
+    let x = left ? rnd() * 150 : W - rnd() * 150, y = 120 + rnd() * (H - 240);
+    g.strokeStyle = `rgba(98,214,232,${0.04 + rnd() * 0.06})`; g.lineWidth = 2 + rnd() * 2;
+    g.beginPath(); g.moveTo(x - dir * 200, y);
+    x += dir * (30 + rnd() * 110); g.lineTo(x, y);
+    const d = (rnd() < 0.5 ? -1 : 1) * (20 + rnd() * 80);
+    x += dir * Math.abs(d); y += d; g.lineTo(x, y);
+    x += dir * (20 + rnd() * 80); g.lineTo(x, y); g.stroke();
+    g.beginPath(); g.arc(x, y, 5 + rnd() * 3, 0, TAU); g.fillStyle = '#0b1830'; g.fill(); g.stroke();
+  }
+  for (const [bx, by, br, col] of [[160, 1500, 760, '150,70,255'], [940, 1250, 700, '255,70,160'], [900, 250, 640, '40,210,230']]) {
+    const rg = g.createRadialGradient(bx, by, 20, bx, by, br);      // soft colour behind the logo, so the end card is not one blue
+    rg.addColorStop(0, `rgba(${col},0.30)`); rg.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = rg; g.fillRect(0, 0, W, H);
+  }
+  const v = VIG.getContext('2d');           // a light plum vignette: the colours stay bright
+  const vg = v.createRadialGradient(W / 2, H * 0.45, H * 0.32, W / 2, H * 0.45, H * 0.8);
+  vg.addColorStop(0, 'rgba(20,0,40,0)'); vg.addColorStop(1, 'rgba(20,0,40,0.34)');
+  v.fillStyle = vg; v.fillRect(0, 0, W, H);
+  GRAIN.width = W + 256; GRAIN.height = H + 256;
+  const gg = GRAIN.getContext('2d'), id = gg.createImageData(GRAIN.width, GRAIN.height), d = id.data, r = rng(77);
+  for (let i = 0; i < d.length; i += 4) { const v2 = r() < 0.5 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v2; d[i + 3] = 2 + Math.floor(r() * 3); }
+  gg.putImageData(id, 0, 0);
+}
+function drawDust(g, t) {
+  for (let i = 0; i < 44; i++) {
+    const sp = 12 + 30 * hash(i + 200), span = H + 100;
+    const x = hash(i) * W + Math.sin(t * 0.4 + i) * 24;
+    const y = (((hash(i + 100) * span - t * sp) % span) + span) % span - 50;
+    g.fillStyle = `rgba(200,230,255,${0.05 + 0.14 * hash(i + 400)})`;
+    g.beginPath(); g.arc(x, y, 1.2 + 2.4 * hash(i + 300), 0, TAU); g.fill();
+  }
+}
+
+
+// ---------- colour: every scene has its own world ----------
+const PAL = {
+  hook:   { a: '#7c5cff', b: '#2a0f7a', glow: '215,205,255' },     // violet: the question
+  build:  { a: '#ffb02e', b: '#e8590c', glow: '255,240,190' },     // amber: 1975
+  pixels: { a: '#12c6b5', b: '#0a3d73', glow: '190,255,245' },     // teal: the pixels
+  twist:  { a: '#ff4d6d', b: '#5a0a46', glow: '255,205,215' },     // crimson: the bosses
+  payoff: { a: '#38bdf8', b: '#1e3a8a', glow: '200,235,255' },     // sky blue: two trillion photos
+};
+function palMix(p, q, k) {                       // blend two palettes (k = 0 is p, k = 1 is q)
+  const gl = a => a.split(',').map(Number), a = gl(p.glow), b = gl(q.glow);
+  return { a: mixHexRaw(p.a, q.a, k), b: mixHexRaw(p.b, q.b, k), glow: a.map((v, i) => Math.round(lerp(v, b[i], k))).join(',') };
+}
+function drawSpecks(g, t) {
+  for (let i = 0; i < 34; i++) {
+    const sp = 14 + 30 * hash(i + 200), span = H + 100;
+    const x = hash(i) * W + Math.sin(t * 0.4 + i) * 24;
+    const y = H + 50 - ((hash(i + 100) * span + t * sp) % span);
+    g.fillStyle = `rgba(255,255,255,${0.10 + 0.22 * hash(i + 400)})`;
+    g.beginPath(); g.arc(x, y, 1.6 + 3 * hash(i + 300), 0, TAU); g.fill();
+  }
+}
+const MOTIFS = {
+  stripes(g, lt) {         // slow diagonal warning stripes
+    g.save(); g.translate(540, 960); g.rotate(-0.62); g.fillStyle = 'rgba(255,255,255,0.075)';
+    const step = 170, off = (lt * 26) % step;
+    for (let x = -1800; x < 1800; x += step) g.fillRect(x + off, -1800, 76, 3600);
+    g.restore();
+  },
+  binary(g, lt) {          // falling ones and zeros
+    g.save(); g.font = font(700, 42, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (let c = 0; c < 17; c++) {
+      const sp = 60 + 90 * hash(c + 3), len = 12 + Math.floor(12 * hash(c + 9)), span = H + 800;
+      const y0 = ((hash(c) * span * 3 + lt * sp) % span) - 300;
+      for (let r = 0; r < len; r++) {
+        const y = y0 - r * 56;
+        if (y < -60 || y > H + 60) continue;
+        g.fillStyle = `rgba(255,255,255,${(r === 0 ? 0.5 : 0.26) * (1 - r / len)})`;
+        g.fillText(hash(c * 53 + r * 7 + Math.floor(lt * 2.2 + r * 0.3)) > 0.5 ? '1' : '0', 34 + c * 64, y);
+      }
+    }
+    g.restore();
+  },
+  rays(g, lt) {            // a sunburst turning slowly behind the hero
+    g.save(); g.translate(540, 980); g.rotate(lt * 0.1);
+    g.fillStyle = 'rgba(255,255,255,0.08)';
+    const n = 20;
+    for (let i = 0; i < n; i++) {
+      const a0 = i / n * TAU, a1 = a0 + TAU / n * 0.5;
+      g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 2400, a0, a1); g.closePath(); g.fill();
+    }
+    g.restore();
+  },
+  dots(g, lt) {            // halftone dots
+    g.fillStyle = 'rgba(255,255,255,0.14)';
+    const step = 64, off = (lt * 14) % step;
+    for (let y = -step; y < H + step; y += step) for (let x = -step; x < W + step; x += step) {
+      const px = x + off + ((y / step) % 2 ? step / 2 : 0), py = y + off * 0.5;
+      const r = 4 + 10 * clamp(1 - Math.hypot(px - 540, py - 900) / 900);
+      g.beginPath(); g.arc(px, py, r, 0, TAU); g.fill();
+    }
+  },
+  rings(g, lt) {           // radio waves
+    g.save(); g.lineWidth = 9;
+    for (let i = 0; i < 6; i++) {
+      const p = (((lt * 0.3 + i / 6) % 1) + 1) % 1;
+      g.strokeStyle = `rgba(255,255,255,${0.3 * (1 - p)})`;
+      g.beginPath(); g.arc(540, 880, 90 + p * 1100, 0, TAU); g.stroke();
+    }
+    g.restore();
+  },
+};
+// each scene paints its own opaque backdrop (with a margin, so the slow push-in never shows an edge)
+function drawBackdrop(g, lt, p, motif, motif2, a2, a1 = 1) {
+  const gr = g.createLinearGradient(0, -120, 0, H + 120);
+  gr.addColorStop(0, p.a); gr.addColorStop(0.55, mixHex(p.a, p.b, 0.6)); gr.addColorStop(1, p.b);
+  g.fillStyle = gr; g.fillRect(-120, -120, W + 240, H + 240);
+  for (const [bx, by, br, ph] of [[220, 620, 720, 0], [880, 1200, 780, 2]]) {
+    const x = bx + 40 * Math.sin(lt * 0.5 + ph), y = by + 30 * Math.cos(lt * 0.4 + ph);
+    const rg = g.createRadialGradient(x, y, 20, x, y, br);
+    rg.addColorStop(0, `rgba(${p.glow},0.30)`); rg.addColorStop(1, `rgba(${p.glow},0)`);
+    g.fillStyle = rg; g.fillRect(-120, -120, W + 240, H + 240);
+  }
+  g.save(); g.globalAlpha *= a1; MOTIFS[motif](g, lt); g.restore();
+  if (motif2 && a2 > 0) { g.save(); g.globalAlpha *= a2; MOTIFS[motif2](g, lt); g.restore(); }
+  drawSpecks(g, lt);
+}
+
+// ---------- art ----------
+function outlined(g, text, x, y, fill, stroke, lw) {        // chunky sticker-style text; set the font first
+  g.save(); g.lineJoin = 'round'; g.miterLimit = 2;
+  g.lineWidth = lw; g.strokeStyle = stroke; g.strokeText(text, x, y);
+  g.fillStyle = fill; g.fillText(text, x, y); g.restore();
+}
+function drawSticker(g, x, y, text, k, o = {}) {
+  if (k <= 0) return;
+  const size = o.size || 40, bg = o.bg || C.sun, fg = o.fg || '#2a0f4a', ls = o.ls === undefined ? 5 : o.ls;
+  g.save(); g.translate(x, y); g.rotate(o.rot === undefined ? -0.04 : o.rot); g.scale(k, k);
+  g.font = font(700, size, 'Space Grotesk'); g.letterSpacing = ls + 'px';
+  const w = g.measureText(text).width + size * 1.9, h = size * 2.0;
+  g.shadowColor = 'rgba(20,0,40,0.4)'; g.shadowBlur = 22; g.shadowOffsetY = 8;
+  rrect(g, -w / 2, -h / 2, w, h, h / 2); g.fillStyle = '#ffffff'; g.fill(); g.shadowColor = 'transparent';
+  rrect(g, -w / 2 + 7, -h / 2 + 7, w - 14, h - 14, h / 2 - 7); g.fillStyle = bg; g.fill();
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, ls / 2, size * 0.05);
+  g.letterSpacing = '0px'; g.restore();
+}
+function drawPillLabel(g, x, y, text, k, bg, fg, size = 34) {   // a solid coloured label (no outline)
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.font = font(700, size, 'Space Grotesk'); g.letterSpacing = (size * 0.1) + 'px';
+  const w = g.measureText(text).width + size * 1.7, h = size * 2.0;
+  g.shadowColor = 'rgba(20,0,40,0.35)'; g.shadowBlur = 16; g.shadowOffsetY = 6;
+  rrect(g, -w / 2, -h / 2, w, h, h / 2); g.fillStyle = bg; g.fill(); g.shadowColor = 'transparent';
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, size * 0.05, size * 0.06);
+  g.letterSpacing = '0px'; g.restore();
+}
+function drawShock(g, x, y, k, r0 = 60, r1 = 330) {       // a ring that spreads out and fades
+  if (k <= 0 || k >= 1) return;
+  g.save(); g.strokeStyle = `rgba(255,255,255,${0.9 * (1 - k)})`; g.lineWidth = 16 * (1 - k) + 2;
+  g.beginPath(); g.arc(x, y, lerp(r0, r1, easeOut(k)), 0, TAU); g.stroke(); g.restore();
+}
+function drawCheckBadge(g, x, y, k, r = 44) {             // a green circle with a tick
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.shadowColor = 'rgba(0,0,0,0.3)'; g.shadowBlur = 14; g.shadowOffsetY = 6;
+  g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fillStyle = '#22c55e'; g.fill(); g.shadowColor = 'transparent';
+  g.lineWidth = r * 0.14; g.strokeStyle = '#fff'; g.stroke();
+  checkMark(g, 0, 0, r * 1.4, '#fff', r * 0.2);
+  g.restore();
+}
+// a puff of smoke that spreads out and fades (k 0..1)
+function drawPoof(g, x, y, k, R = 120) {
+  if (k <= 0 || k >= 1) return;
+  g.save(); g.translate(x, y);
+  for (let i = 0; i < 9; i++) {
+    const a = i / 9 * TAU + 0.4, d = R * easeOut(k) * (0.55 + 0.45 * hash(i + 3)), r = R * (0.22 + 0.2 * hash(i + 11)) * (0.6 + 0.8 * easeOut(k));
+    g.fillStyle = `rgba(255,255,255,${0.95 * (1 - k)})`;
+    g.beginPath(); g.arc(Math.cos(a) * d, Math.sin(a) * d, r, 0, TAU); g.fill();
+  }
+  g.fillStyle = `rgba(255,255,255,${0.9 * (1 - k)})`; g.beginPath(); g.arc(0, 0, R * 0.34 * (1 + k), 0, TAU); g.fill();
+  for (let i = 0; i < 6; i++) { const a = i / 6 * TAU, d = R * (0.6 + 1.1 * easeOut(k)); sparkle(g, Math.cos(a) * d, Math.sin(a) * d, 22 * (1 - k), '#ffd84a'); }
+  g.restore();
+}
+function starPath(g, r0, r1, n = 5) {
+  g.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const r = i % 2 ? r1 : r0, a = -Math.PI / 2 + i * Math.PI / n;
+    i ? g.lineTo(Math.cos(a) * r, Math.sin(a) * r) : g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  g.closePath();
+}
+
+function drawStampBox(g, x, y, text, k, rot = -0.1, color = '#e11d48', size = 96) {       // a rubber stamp; k pops it in
+  if (k <= 0) return;
+  const q = size / 96;
+  g.save(); g.translate(x, y); g.rotate(rot); g.scale(k, k);
+  g.font = font(700, size, 'Space Grotesk'); g.letterSpacing = (14 * q) + 'px';
+  const w = g.measureText(text).width + 90 * q, h = 150 * q;
+  g.shadowColor = 'rgba(20,0,40,0.35)'; g.shadowBlur = 20; g.shadowOffsetY = 8;
+  rrect(g, -w / 2, -h / 2, w, h, 26 * q); g.fillStyle = 'rgba(255,255,255,0.94)'; g.fill(); g.shadowColor = 'transparent';
+  g.lineWidth = 10 * q; g.strokeStyle = color; g.stroke();
+  rrect(g, -w / 2 + 14 * q, -h / 2 + 14 * q, w - 28 * q, h - 28 * q, 16 * q); g.lineWidth = 4 * q; g.stroke();
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 7 * q, 6 * q);
+  g.letterSpacing = '0px'; g.restore();
+}
+
+// ---------- the first digital camera: a chunky box with a big lens, a viewfinder and a cassette deck ----------
+// o: k (pop), t, ang (angle of the tape reels), flash (0..1), press (0..1, the shutter button), sx, sy, rot, a
+function drawCamera(g, x, y, s, o = {}) {
+  const k = o.k === undefined ? 1 : o.k, a = o.a === undefined ? 1 : o.a;
+  if (k <= 0 || a <= 0) return;
+  const t = o.t || 0, ang = o.ang === undefined ? t * 1.2 : o.ang, flash = o.flash || 0, press = o.press || 0, ink = '#2a0f4a';
+  g.save(); g.translate(x, y); g.rotate(o.rot || 0); g.scale(s * k * (o.sx || 1), s * k * (o.sy || 1)); g.globalAlpha *= a * clamp(k * 1.5);
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  g.fillStyle = 'rgba(20,10,60,0.30)'; g.beginPath(); g.ellipse(0, 196, 270, 24, 0, 0, TAU); g.fill();
+  // viewfinder and shutter button (the body covers their feet)
+  rrect(g, -236, -226, 140, 70, 16); g.fillStyle = '#3b2a63'; g.fill(); g.lineWidth = 7; g.strokeStyle = ink; g.stroke();
+  rrect(g, -218, -210, 104, 36, 9); g.fillStyle = '#9fe8ff'; g.fill();
+  const pr = 9 * press;
+  rrect(g, 118, -208 + pr, 84, 44 - pr, 12); g.fillStyle = '#ff4d6d'; g.fill(); g.stroke();
+  // body
+  const bd = g.createLinearGradient(0, -170, 0, 170); bd.addColorStop(0, '#ffe58f'); bd.addColorStop(1, '#f2b53d');
+  g.save(); g.shadowColor = 'rgba(20,10,60,0.4)'; g.shadowBlur = 26; g.shadowOffsetY = 14;
+  rrect(g, -280, -170, 560, 340, 44); g.fillStyle = bd; g.fill(); g.restore();
+  g.save(); rrect(g, -280, -170, 560, 340, 44); g.clip(); g.fillStyle = '#5b3c9a'; g.fillRect(-280, 118, 560, 60); g.restore();
+  g.lineWidth = 8; g.strokeStyle = ink; rrect(g, -280, -170, 560, 340, 44); g.stroke();
+  g.lineWidth = 6; g.beginPath(); g.moveTo(-276, 118); g.lineTo(276, 118); g.stroke();
+  g.fillStyle = '#ffe58f'; for (let i = 0; i < 7; i++) { g.beginPath(); g.arc(-210 + i * 70, 146, 8, 0, TAU); g.fill(); }
+  // the lens
+  const LX = -100, LY = 2;
+  g.beginPath(); g.arc(LX, LY, 142, 0, TAU); g.fillStyle = '#4a2f7a'; g.fill(); g.lineWidth = 8; g.stroke();
+  const rg = g.createLinearGradient(LX - 120, LY - 120, LX + 120, LY + 120); rg.addColorStop(0, '#f6f3ff'); rg.addColorStop(1, '#9d8fc9');
+  g.beginPath(); g.arc(LX, LY, 118, 0, TAU); g.fillStyle = rg; g.fill(); g.lineWidth = 6; g.stroke();
+  const gl = g.createRadialGradient(LX - 30, LY - 36, 8, LX, LY, 94); gl.addColorStop(0, '#6bb4ff'); gl.addColorStop(0.55, '#1c2f7a'); gl.addColorStop(1, '#0b1038');
+  g.beginPath(); g.arc(LX, LY, 94, 0, TAU); g.fillStyle = gl; g.fill(); g.stroke();
+  g.lineWidth = 5; g.strokeStyle = 'rgba(170,205,255,0.55)'; g.beginPath(); g.arc(LX, LY, 58, 0, TAU); g.stroke();
+  g.beginPath(); g.arc(LX, LY, 24, 0, TAU); g.fillStyle = '#05061a'; g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.88)'; g.beginPath(); g.ellipse(LX - 40, LY - 46, 21, 12, -0.7, 0, TAU); g.fill();
+  g.beginPath(); g.arc(LX + 44, LY + 42, 7, 0, TAU); g.fill();
+  // the cassette deck
+  g.strokeStyle = ink; rrect(g, 56, -112, 192, 168, 20); g.fillStyle = '#2a1840'; g.fill(); g.lineWidth = 7; g.stroke();
+  rrect(g, 70, -98, 164, 100, 12); g.fillStyle = '#efe6ff'; g.fill(); g.lineWidth = 4; g.stroke();
+  rrect(g, 82, -90, 140, 28, 6); g.fillStyle = '#ffffff'; g.fill();
+  g.fillStyle = '#ff4d6d'; g.fillRect(90, -82, 56, 6); g.fillStyle = '#7c5cff'; g.fillRect(90, -72, 90, 5);
+  [[118, -22, 1], [186, -22, -1]].forEach(([cx, cy, dr]) => {
+    g.save(); g.translate(cx, cy); g.rotate(ang * dr);
+    g.beginPath(); g.arc(0, 0, 25, 0, TAU); g.fillStyle = '#2a1840'; g.fill();
+    g.fillStyle = '#efe6ff'; for (let j = 0; j < 3; j++) { g.rotate(TAU / 3); g.beginPath(); g.arc(0, 14, 5.5, 0, TAU); g.fill(); }
+    g.beginPath(); g.arc(0, 0, 6, 0, TAU); g.fill();
+    g.restore();
+  });
+  ['#ff5d5d', '#ffd84a', '#5df08a'].forEach((c, i) => {                    // blinking lights
+    const on = hash(i * 7 + Math.floor(t * 3 + i)) > 0.35;
+    g.beginPath(); g.arc(98 + i * 36, 32, 9, 0, TAU); g.fillStyle = on ? c : 'rgba(255,255,255,0.18)'; g.fill();
+  });
+  if (flash > 0) {                                                        // the flash
+    const R = 120 + 330 * flash;
+    const fg = g.createRadialGradient(LX, LY, 10, LX, LY, R); fg.addColorStop(0, `rgba(255,255,255,${0.95 * flash})`); fg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = fg; g.beginPath(); g.arc(LX, LY, R, 0, TAU); g.fill();
+    sparkle(g, LX - 38, LY - 40, 170 * flash, '#ffffff');
+  }
+  g.restore();
+}
+
+// a kitchen scale with an LCD.  o: k, dip (0..1, the plate sinks), text
+function drawScale(g, x, y, s, o = {}) {
+  const k = o.k === undefined ? 1 : o.k;
+  if (k <= 0) return;
+  const ink = '#2a0f4a', dip = o.dip || 0;
+  g.save(); g.translate(x, y); g.scale(s * k, s * k); g.globalAlpha *= clamp(k * 1.5);
+  g.fillStyle = 'rgba(20,10,60,0.30)'; g.beginPath(); g.ellipse(0, 138, 340, 22, 0, 0, TAU); g.fill();
+  const bd = g.createLinearGradient(0, -14, 0, 136); bd.addColorStop(0, '#4ee3cc'); bd.addColorStop(1, '#14a592');
+  g.save(); g.shadowColor = 'rgba(20,10,60,0.4)'; g.shadowBlur = 22; g.shadowOffsetY = 10;
+  rrect(g, -320, -14, 640, 150, 40); g.fillStyle = bd; g.fill(); g.restore();
+  g.lineWidth = 8; g.strokeStyle = ink; rrect(g, -320, -14, 640, 150, 40); g.stroke();
+  rrect(g, -190, 22, 380, 96, 18); g.fillStyle = '#0f2a24'; g.fill(); g.lineWidth = 6; g.stroke();
+  if (o.text) {
+    g.font = font(700, 76, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.letterSpacing = '4px';
+    g.shadowColor = 'rgba(160,255,120,0.8)'; g.shadowBlur = 18; g.fillStyle = '#b8ff6a'; g.fillText(o.text, 2, 72);
+    g.shadowColor = 'transparent'; g.letterSpacing = '0px';
+  }
+  const py = -62 + 12 * dip;                                              // the plate on top
+  rrect(g, -290, py, 580, 46, 18);
+  const pg = g.createLinearGradient(0, py, 0, py + 46); pg.addColorStop(0, '#ffffff'); pg.addColorStop(1, '#cfe0ff');
+  g.fillStyle = pg; g.fill(); g.lineWidth = 8; g.stroke();
+  g.restore();
+}
+
+// ---------- the very first photo: 100 x 100 pixels of a (generic) portrait, in colour and in grey ----------
+const PH = { N: 100, color: null, gray: null };
+function buildPhoto() {
+  const N = PH.N, r = rng(5);
+  const mk = () => { const c = document.createElement('canvas'); c.width = c.height = N; return c; };
+  PH.color = mk(); PH.gray = mk();
+  const ic = PH.color.getContext('2d'), ig = PH.gray.getContext('2d');
+  const dc = ic.createImageData(N, N), dg = ig.createImageData(N, N);
+  const ell = (u, v, cx, cy, rx, ry) => ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2 <= 1;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const u = (i + 0.5) / N, v = (j + 0.5) / N;
+    let c = [86, 188, 206];                                                   // the wall
+    if (v > 0.82) c = [54, 118, 158];                                         // the desk
+    if (u > 0.06 && u < 0.3 && v > 0.1 && v < 0.5) c = (Math.abs(u - 0.18) < 0.014 || Math.abs(v - 0.3) < 0.014) ? [250, 250, 245] : [255, 236, 140];   // the window
+    if (ell(u, v, 0.58, 1.08, 0.4, 0.34)) c = [226, 72, 118];                 // the jumper
+    if (u > 0.5 && u < 0.64 && v > 0.6 && v < 0.84) c = [228, 170, 132];      // the neck
+    if (ell(u, v, 0.57, 0.36, 0.2, 0.25)) c = [78, 44, 34];                   // hair
+    if (ell(u, v, 0.57, 0.42, 0.165, 0.2) && v > 0.3) c = [246, 192, 152];    // face
+    if (ell(u, v, 0.51, 0.41, 0.022, 0.026) || ell(u, v, 0.63, 0.41, 0.022, 0.026)) c = [40, 28, 30];     // eyes
+    if (ell(u, v, 0.57, 0.51, 0.045, 0.014)) c = [190, 60, 80];               // mouth
+    const lit = 1.12 - 0.5 * u + (r() - 0.5) * 0.1;                           // light from the window, a little noise
+    const R = Math.min(255, c[0] * lit), G = Math.min(255, c[1] * lit), B = Math.min(255, c[2] * lit);
+    const o = (j * N + i) * 4;
+    dc.data[o] = R; dc.data[o + 1] = G; dc.data[o + 2] = B; dc.data[o + 3] = 255;
+    let l = 0.3 * R + 0.59 * G + 0.11 * B;
+    l = Math.min(255, Math.max(0, ((l / 255 - 0.5) * 1.18 + 0.5) * 255));
+    l = Math.round(l / 22) * 22;                                              // a few grey levels, like an early sensor
+    dg.data[o] = dg.data[o + 1] = dg.data[o + 2] = Math.min(255, l); dg.data[o + 3] = 255;
+  }
+  ic.putImageData(dc, 0, 0); ig.putImageData(dg, 0, 0);
+}
+function drawPhoto(g, cx, cy, size, o = {}) {      // a photo in a white frame.  o: k (pop), gray (0..1), rot, a
+  const k = o.k === undefined ? 1 : o.k;
+  if (k <= 0) return;
+  g.save(); g.translate(cx, cy); g.rotate(o.rot || 0); g.scale(k, k); g.globalAlpha *= clamp(k * 1.5) * (o.a === undefined ? 1 : o.a);
+  const pad = 24, w = size + pad * 2, h = size + pad + 74;
+  g.shadowColor = 'rgba(10,20,50,0.5)'; g.shadowBlur = 34; g.shadowOffsetY = 16;
+  rrect(g, -w / 2, -size / 2 - pad, w, h, 16); g.fillStyle = '#fffdf5'; g.fill(); g.shadowColor = 'transparent';
+  g.imageSmoothingEnabled = false;
+  g.drawImage(PH.color, -size / 2, -size / 2, size, size);
+  if (o.gray > 0) { g.globalAlpha *= clamp(o.gray); g.drawImage(PH.gray, -size / 2, -size / 2, size, size); }
+  g.restore();
+}
+// a magnifying glass over the photo (centre lx, ly on the screen) that shows the pixels as big squares
+function drawPixelLens(g, lx, ly, R, pcx, pcy, size, k) {
+  if (k <= 0) return;
+  const N = PH.N, px = size / N, mag = 4, pz = px * mag;
+  const ix = (lx - (pcx - size / 2)) / px, iy = (ly - (pcy - size / 2)) / px, half = R / pz;
+  g.save(); g.translate(lx, ly); g.scale(k, k); g.translate(-lx, -ly);
+  g.lineCap = 'round'; g.lineWidth = 34; g.strokeStyle = '#2a0f4a'; g.beginPath(); g.moveTo(lx + R * 0.72, ly + R * 0.72); g.lineTo(lx + R * 1.38, ly + R * 1.38); g.stroke();
+  g.lineWidth = 20; g.strokeStyle = '#ffd84a'; g.stroke();
+  g.shadowColor = 'rgba(0,10,40,0.45)'; g.shadowBlur = 30; g.shadowOffsetY = 14;
+  g.beginPath(); g.arc(lx, ly, R, 0, TAU); g.fillStyle = '#ffffff'; g.fill(); g.shadowColor = 'transparent';
+  g.save(); g.beginPath(); g.arc(lx, ly, R, 0, TAU); g.clip();
+  g.imageSmoothingEnabled = false;
+  g.drawImage(PH.gray, ix - half, iy - half, half * 2, half * 2, lx - R, ly - R, R * 2, R * 2);
+  g.strokeStyle = 'rgba(255,255,255,0.3)'; g.lineWidth = 2;
+  const ox = (Math.ceil(ix - half) - (ix - half)) * pz, oy = (Math.ceil(iy - half) - (iy - half)) * pz;
+  for (let q = 0; q <= 2 * half + 1; q++) {
+    g.beginPath(); g.moveTo(lx - R + ox + q * pz, ly - R); g.lineTo(lx - R + ox + q * pz, ly + R); g.stroke();
+    g.beginPath(); g.moveTo(lx - R, ly - R + oy + q * pz); g.lineTo(lx + R, ly - R + oy + q * pz); g.stroke();
+  }
+  g.restore();
+  g.lineWidth = 22; g.strokeStyle = '#2a0f4a'; g.beginPath(); g.arc(lx, ly, R, 0, TAU); g.stroke();
+  g.lineWidth = 12; g.strokeStyle = '#ffffff'; g.stroke();
+  g.restore();
+}
+function drawBracket(g, x0, y0, x1, y1, k, color = '#ffffff') {          // a measuring bracket that grows from its start
+  if (k <= 0) return;
+  const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy), nx = -dy / L, ny = dx / L, e = clamp(k);
+  g.save(); g.lineCap = 'round'; g.lineWidth = 9; g.strokeStyle = color;
+  g.shadowColor = 'rgba(20,0,40,0.4)'; g.shadowBlur = 10; g.shadowOffsetY = 4;
+  g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0 + dx * e, y0 + dy * e); g.stroke();
+  for (const [px, py] of [[x0, y0], [x0 + dx * e, y0 + dy * e]]) { g.beginPath(); g.moveTo(px - nx * 18, py - ny * 18); g.lineTo(px + nx * 18, py + ny * 18); g.stroke(); }
+  g.restore();
+}
+
+// ---------- people and talk ----------
+function drawBoss(g, x, y, s, color, ring, a = 1, disc = '#3a1366', tie = '#e11d48') {     // the avatar from the earlier episodes, in a shirt and tie
+  if (s <= 0 || a <= 0) return;
+  drawAvatar(g, x, y, s, color, ring, a, disc);
+  g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= a;
+  g.beginPath(); g.arc(0, 0, 126, 0, TAU); g.clip();
+  g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(-34, 38); g.lineTo(0, 92); g.lineTo(34, 38); g.closePath(); g.fill();
+  g.fillStyle = tie; g.beginPath(); g.moveTo(-10, 66); g.lineTo(10, 66); g.lineTo(18, 136); g.lineTo(0, 154); g.lineTo(-18, 136); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(-12, 54); g.lineTo(12, 54); g.lineTo(9, 72); g.lineTo(-9, 72); g.closePath(); g.fill();
+  g.restore();
+}
+function drawShh(g, x, y, r, k, t) {          // a yellow face, eyes darting aside, one finger on its lips
+  if (k <= 0) return;
+  const ink = '#2a0f4a';
+  g.save(); g.translate(x, y); g.rotate(0.12 * Math.sin(t * 5) * clamp(1.4 - k)); g.scale(k, k);
+  g.shadowColor = 'rgba(20,0,40,0.4)'; g.shadowBlur = 18; g.shadowOffsetY = 8;
+  const gr = g.createRadialGradient(-r * 0.3, -r * 0.35, r * 0.1, 0, 0, r); gr.addColorStop(0, '#fff2a0'); gr.addColorStop(1, '#ffc233');
+  g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fillStyle = gr; g.fill(); g.shadowColor = 'transparent';
+  g.lineWidth = r * 0.07; g.strokeStyle = ink; g.stroke();
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const ex of [-0.36, 0.36]) {                                      // eyes that look to the side
+    g.beginPath(); g.ellipse(ex * r, -0.22 * r, 0.17 * r, 0.21 * r, 0, 0, TAU); g.fillStyle = '#fff'; g.fill(); g.lineWidth = r * 0.05; g.stroke();
+    g.beginPath(); g.arc(ex * r - 0.08 * r, -0.2 * r, 0.08 * r, 0, TAU); g.fillStyle = ink; g.fill();
+  }
+  g.lineWidth = r * 0.07; g.beginPath(); g.moveTo(-0.58 * r, -0.54 * r); g.lineTo(-0.2 * r, -0.5 * r); g.moveTo(0.58 * r, -0.54 * r); g.lineTo(0.2 * r, -0.5 * r); g.stroke();
+  g.beginPath(); g.moveTo(-0.46 * r, 0.4 * r); g.quadraticCurveTo(-0.3 * r, 0.46 * r, -0.14 * r, 0.4 * r); g.stroke();      // the mouth, mostly hidden
+  g.fillStyle = '#ffd9b0'; g.strokeStyle = ink; g.lineWidth = r * 0.06;
+  rrect(g, -0.07 * r, -0.02 * r, 0.2 * r, 0.8 * r, 0.1 * r); g.fill(); g.stroke();                                        // the finger
+  rrect(g, -0.32 * r, 0.7 * r, 0.7 * r, 0.52 * r, 0.2 * r); g.fill(); g.stroke();                                          // the fist
+  g.beginPath(); g.moveTo(-0.06 * r, 0.82 * r); g.lineTo(-0.06 * r, 0.98 * r); g.moveTo(0.1 * r, 0.82 * r); g.lineTo(0.1 * r, 0.98 * r); g.stroke();
+  g.restore();
+}
+
+// ---------- phones, photos and numbers ----------
+function drawThumb(g, x, y, w, rot, hue, a = 1) {      // a little photo: sky, a sun and two hills
+  if (a <= 0) return;
+  g.save(); g.translate(x, y); g.rotate(rot); g.globalAlpha *= a;
+  const h = w;
+  g.shadowColor = 'rgba(10,20,70,0.35)'; g.shadowBlur = 10; g.shadowOffsetY = 4;
+  rrect(g, -w / 2, -h / 2, w, h, w * 0.1); g.fillStyle = '#ffffff'; g.fill(); g.shadowColor = 'transparent';
+  const p = w * 0.07;
+  g.save(); rrect(g, -w / 2 + p, -h / 2 + p, w - 2 * p, h - 2 * p, w * 0.06); g.clip();
+  const sky = g.createLinearGradient(0, -h / 2, 0, h / 2); sky.addColorStop(0, `hsl(${hue},85%,62%)`); sky.addColorStop(1, `hsl(${(hue + 40) % 360},90%,78%)`);
+  g.fillStyle = sky; g.fillRect(-w / 2, -h / 2, w, h);
+  g.fillStyle = '#fff6b0'; g.beginPath(); g.arc(w * 0.18, -h * 0.16, w * 0.12, 0, TAU); g.fill();
+  g.fillStyle = `hsl(${(hue + 150) % 360},55%,38%)`; g.beginPath(); g.moveTo(-w / 2, h * 0.5); g.lineTo(-w * 0.12, h * 0.02); g.lineTo(w * 0.22, h * 0.5); g.closePath(); g.fill();
+  g.fillStyle = `hsl(${(hue + 190) % 360},50%,30%)`; g.beginPath(); g.moveTo(-w * 0.1, h * 0.5); g.lineTo(w * 0.24, h * 0.14); g.lineTo(w * 0.5, h * 0.5); g.closePath(); g.fill();
+  g.restore();
+  g.restore();
+}
+function drawPhone(g, x, y, s, o = {}) {      // a phone whose screen is full of photos.  o: k, rot, a, t
+  const k = o.k === undefined ? 1 : o.k;
+  if (k <= 0) return;
+  const t = o.t || 0;
+  g.save(); g.translate(x, y); g.rotate(o.rot || 0); g.scale(s * k, s * k); g.globalAlpha *= clamp(k * 1.5) * (o.a === undefined ? 1 : o.a);
+  g.fillStyle = 'rgba(10,20,70,0.30)'; g.beginPath(); g.ellipse(0, 272, 130, 18, 0, 0, TAU); g.fill();
+  g.save(); g.shadowColor = 'rgba(10,20,70,0.45)'; g.shadowBlur = 28; g.shadowOffsetY = 14;
+  rrect(g, -135, -260, 270, 520, 48); g.fillStyle = '#1b1f45'; g.fill(); g.restore();
+  g.lineWidth = 9; g.strokeStyle = '#ffffff'; rrect(g, -135, -260, 270, 520, 48); g.stroke();
+  g.save(); rrect(g, -118, -242, 236, 484, 36); g.clip(); g.fillStyle = '#0d1030'; g.fillRect(-118, -242, 236, 484);
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 3; c++) drawThumb(g, -76 + c * 76, -150 + r * 78, 66, 0, (r * 47 + c * 83 + Math.floor(t * 0.6) * 20) % 360);
+  g.restore();
+  rrect(g, -34, -236, 68, 20, 10); g.fillStyle = '#05061a'; g.fill();
+  g.restore();
+}
+function drawRing(g, x, y, r, pct, k, text) {     // a donut that fills up to pct, with a number in the middle
+  if (k <= 0) return;
+  g.save(); g.translate(x, y); g.scale(k, k);
+  g.shadowColor = 'rgba(10,20,70,0.4)'; g.shadowBlur = 20; g.shadowOffsetY = 8;
+  g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fillStyle = 'rgba(10,25,90,0.92)'; g.fill(); g.shadowColor = 'transparent';
+  g.lineWidth = r * 0.2; g.lineCap = 'round'; g.strokeStyle = 'rgba(255,255,255,0.18)'; g.beginPath(); g.arc(0, 0, r * 0.74, 0, TAU); g.stroke();
+  if (pct > 0.001) { g.strokeStyle = C.sun; g.beginPath(); g.arc(0, 0, r * 0.74, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(pct) * 0.999); g.stroke(); }
+  g.font = font(700, r * 0.6, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#ffffff'; g.fillText(text, 0, r * 0.04);
+  g.restore();
+}
+
+// ---------- scenes ----------
+const pop = (lt, a, d = 0.3) => back(seg(lt, a, a + d));
+const hopArc = (u, h) => h * Math.sin(clamp(u) * Math.PI);          // the height of a hop, 0..1 along the way
+const bump = (lt, a, d) => Math.sin(Math.PI * seg(lt, a, a + d));    // 0 -> 1 -> 0 between a and a + d
+
+// 1. Did you know the first digital camera took 23 seconds to save one photo?
+const SECS = 23;
+function secondsAt(lt, c0, c1) {          // what the flap counter shows at lt: [tens, ones, from tens, from ones, flip progress tens, flip progress ones]
+  const n = clamp((lt - c0) / (c1 - c0)) * SECS, v = Math.floor(n + 1e-9), fr = n - v;
+  const dg = x => [String(Math.floor(x / 10)), String(x % 10)];
+  const [t1, o1] = dg(v), [t0, o0] = dg(Math.max(v - 1, 0));
+  const p = n >= SECS ? 1 : v === 0 ? 1 : clamp(fr / 0.7);
+  return { to: [t1, o1], from: [t0, o0], pt: t1 === t0 ? 0 : p, po: o1 === o0 ? 0 : p };
+}
+function sHook(g, lt, s) {
+  drawBackdrop(g, lt, PAL.hook, 'rays');
+  const tCam = s.W(6), tTook = s.W(7), t23 = s.W(8), tSec = s.W(9), tPhoto = s.W(13);
+  // question marks round the camera
+  [[140, 1005, 96, '#ffd84a'], [925, 985, 112, '#ffffff'], [130, 1215, 70, '#ffffff'], [930, 1190, 80, '#ffd84a']].forEach(([qx, qy, qs, col], i) => {
+    const kq = back(seg(lt, 0.05 + 0.15 * i, 0.4 + 0.15 * i)) * (1 - seg(lt, tTook - 0.1, tTook + 0.25));
+    if (kq <= 0) return;
+    g.save(); g.translate(qx, qy + 10 * Math.sin(lt * 1.6 + i * 1.3)); g.rotate(0.18 * Math.sin(lt * 1.1 + i)); g.scale(kq, kq);
+    g.font = font(700, qs, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    outlined(g, '?', 0, 0, col, 'rgba(40,5,70,0.8)', 14);
+    g.restore();
+  });
+  // the question itself, on screen from the first frame
+  const ksq = 1 - ease(seg(lt, tTook - 0.25, tTook + 0.05));
+  drawSticker(g, 540, 800, 'DID YOU KNOW?', ksq * (1 + 0.025 * Math.sin(lt * 5)), { size: 56, bg: C.sun, fg: '#2a0f4a', rot: -0.04, ls: 5 });
+  // the camera
+  const sq = 1 + 0.1 * Math.sin(seg(lt, tCam - 0.05, tCam + 0.35) * Math.PI);
+  const ang = 1.2 * lt + 7.8 * clamp(lt - tTook, 0, tPhoto + 0.1 - tTook);
+  const press = seg(lt, tPhoto - 0.14, tPhoto) * (1 - seg(lt, tPhoto + 0.06, tPhoto + 0.2));
+  const fl = lt >= tPhoto ? 1 - seg(lt, tPhoto, tPhoto + 0.55) : 0;
+  drawCamera(g, 540, 1084 + 5 * Math.sin(lt * 2), 0.9, { t: lt, ang, press, flash: fl, sx: sq, sy: 2 - sq });
+  const kc = pop(lt, tCam - 0.1, 0.3) * (1 - seg(lt, tCam + 0.7, tCam + 1.0));
+  if (kc > 0) { sparkle(g, 255, 925, 36 * kc, '#fff6c8'); sparkle(g, 835, 915, 28 * kc, '#ffffff'); sparkle(g, 540, 850, 22 * kc, C.sun); }
+  // the seconds it took: two flaps turning over
+  const kf = pop(lt, tTook - 0.12, 0.3) * (1 - ease(seg(lt, tPhoto + 0.05, tPhoto + 0.3)));
+  if (kf > 0) {
+    const sc = secondsAt(lt, t23 - 0.05, tSec + 0.35);
+    g.save(); g.translate(540, 797); g.scale(kf, kf); g.translate(-540, -797);
+    drawFlap(g, 472, 797, 108, 144, sc.from[0], sc.to[0], sc.pt);
+    drawFlap(g, 586, 797, 108, 144, sc.from[1], sc.to[1], sc.po);
+    g.restore();
+    drawPill(g, 760, 812, 'SEC', kf, C.sun, 36);
+  }
+  // the flash, and the photo that was saved
+  const wf = lt >= tPhoto ? 0.85 * (1 - seg(lt, tPhoto, tPhoto + 0.4)) : 0;
+  if (wf > 0) { g.fillStyle = `rgba(255,255,255,${wf})`; g.fillRect(-120, -120, W + 240, H + 240); }
+  const kth = pop(lt, tPhoto + 0.25, 0.35);
+  if (kth > 0) {
+    drawThumb(g, 540, 838, 200 * kth, 0.06, 205);
+    drawCheckBadge(g, 648, 756, pop(lt, tPhoto + 0.5, 0.3), 38);
+  }
+}
+
+// 2. In 1975, Kodak engineer Steve Sasson built it. It weighed eight pounds.
+function sBuild(g, lt, s) {
+  drawBackdrop(g, lt, PAL.build, 'dots');
+  const t75 = s.W(1), tKod = s.W(2), tSteve = s.W(4), tSass = s.W(5), tBuilt = s.W(6), tIt = s.W(8), tWeigh = s.W(9), tEight = s.W(10), tPounds = s.W(11);
+  // the year: big in the middle at first, then it glides up to the top
+  const fk = easeOut(seg(lt, 0.1, 0.5)), bm = ease(seg(lt, tKod - 0.45, tKod + 0.05));
+  const bs = lerp(1.3, 1, bm), by = lerp(880, 560, bm);
+  if (fk > 0) {
+    g.save(); g.globalAlpha = fk; g.translate(0, 30 * (1 - fk));
+    [...'1975'].forEach((d, i) => drawFlap(g, 540 + (i - 1.5) * 134 * bs, by, 120 * bs, 164 * bs, '', d, seg(lt, t75 - 0.12 + i * 0.09, t75 + 0.12 + i * 0.09)));
+    g.restore();
+  }
+  const kd = pop(lt, t75 + 0.35, 0.3) * (1 - seg(lt, t75 + 1.1, t75 + 1.4));
+  if (kd > 0) { sparkle(g, 150, by - 60, 34 * kd, '#fff6c8'); sparkle(g, 925, by + 40, 28 * kd, '#ffffff'); sparkle(g, 860, by - 120, 20 * kd, '#fff6c8'); }
+  // Steve Sasson
+  const leave = 1 - ease(seg(lt, tBuilt - 0.05, tBuilt + 0.25));
+  drawAvatar(g, 235, 745, 0.75 * pop(lt, tSteve - 0.25, 0.35) * leave, '#7df9ff', '#7df9ff');
+  drawNameTag(g, 655, 735, 1.3 * pop(lt, tSass - 0.3, 0.35) * leave, 'STEVE SASSON', 'KODAK ENGINEER');
+  // the camera drops onto a kitchen scale
+  const tLand = tBuilt + 0.4, SX = 540, SY = 1125, SS = 0.9, CS = 0.7;
+  let dip = 0.45 * bump(lt, tLand, 0.35) + ease(seg(lt, tWeigh, tWeigh + 0.3));
+  if (lt > tWeigh + 0.3) dip += 0.18 * Math.sin((lt - tWeigh) * 20) * Math.exp(-(lt - tWeigh) * 5);
+  const plate = SY + (-62 + 12 * dip) * SS, rest = plate - 170 * CS - 4;
+  const cu = seg(lt, tBuilt - 0.1, tLand), cy = lerp(300, rest, easeOut(cu) * easeOut(cu)) ;
+  const cnt = Math.round(8 * easeOut(seg(lt, tWeigh, tEight + 0.2)));
+  drawScale(g, SX, SY, SS, { k: pop(lt, tBuilt - 0.3, 0.4), dip, text: lt < tWeigh - 0.02 ? '-- LB' : cnt + ' LB' });
+  const land = bump(lt, tLand, 0.3);
+  if (cu > 0) drawCamera(g, SX, Math.min(cy, rest), CS, { t: lt, k: clamp(cu * 4), sx: 1 + 0.12 * land, sy: 1 - 0.12 * land });
+  if (lt >= tLand) drawShock(g, SX, plate, seg(lt, tLand, tLand + 0.5), 80, 380);
+  drawSticker(g, 540, 735, '8 POUNDS', pop(lt, tEight - 0.1, 0.3), { size: 62, bg: C.sun, fg: '#4a1d00', rot: -0.05, ls: 6 });
+  const kz = pop(lt, tPounds, 0.3) * (1 - seg(lt, tPounds + 0.7, tPounds + 1.0));
+  if (kz > 0) { sparkle(g, 190, 760, 34 * kz, '#fff6c8'); sparkle(g, 890, 790, 26 * kz, '#ffffff'); sparkle(g, 540, 700, 20 * kz, C.sun); }
+}
+
+// 3. Its photos were black and white, just 100 by 100 pixels.
+function sPixels(g, lt, s) {
+  drawBackdrop(g, lt, PAL.pixels, 'binary');
+  const tBlack = s.W(3), t100a = s.W(7), tBy = s.W(8), t100b = s.W(9), tPix = s.W(10);
+  const PCX = 565, PCY = 850, PS = 420;
+  const gray = ease(seg(lt, tBlack - 0.05, tBlack + 0.45));
+  drawPhoto(g, PCX, PCY, PS, { k: pop(lt, 0.1, 0.4), gray, rot: -0.025 });
+  drawSticker(g, PCX, 1097, 'BLACK & WHITE', pop(lt, tBlack - 0.1, 0.3), { size: 32, bg: '#2a0f4a', fg: '#ffffff', rot: -0.025, ls: 4 });
+  // 100 across, 100 down: measuring brackets with flap numbers
+  const flaps = (cx, cy, t0) => [...'100'].forEach((d, i) => drawFlap(g, cx + (i - 1) * 62, cy, 56, 76, '', d, seg(lt, t0 + i * 0.08, t0 + 0.24 + i * 0.08)));
+  if (lt > t100a - 0.2) {
+    drawBracket(g, PCX - PS / 2, 572, PCX + PS / 2, 572, seg(lt, t100a - 0.2, t100a + 0.4));
+    flaps(PCX, 515, t100a - 0.1);
+  }
+  if (lt > t100b - 0.2) {
+    drawBracket(g, 312, PCY - PS / 2, 312, PCY + PS / 2, seg(lt, t100b - 0.2, t100b + 0.4));
+    flaps(200, PCY, t100b - 0.1);
+  }
+  // a magnifying glass shows what a pixel looks like
+  const ku = easeOut(seg(lt, tPix - 0.4, tPix + 0.2));
+  if (ku > 0) drawPixelLens(g, lerp(1010, 618, ku), lerp(1030, 832, ku), 135, PCX, PCY, PS, clamp(ku * 3));
+}
+
+// 4. Sasson says his bosses told him: that's cute, but don't tell anyone.
+function sTwist(g, lt, s) {
+  drawBackdrop(g, lt, PAL.twist, 'stripes');
+  const tSas = s.W(0), tBoss = s.W(3), tTold = s.W(4), tThat = s.W(6), tCute = s.W(7), tBut = s.W(8), tDont = s.W(9), tTell = s.W(10), tAny = s.W(11);
+  // Sasson, and his two bosses (a shirt and a tie)
+  drawAvatar(g, 225, 1095 + 4 * Math.sin(lt * 2.1), 0.8 * pop(lt, tSas - 0.25, 0.35), '#7df9ff', '#7df9ff');
+  const kcam = pop(lt, tSas + 0.15, 0.35), wig = lt > tCute ? 0.12 * Math.sin((lt - tCute) * 14) * Math.exp(-(lt - tCute) * 3) : 0;
+  drawCamera(g, 395, 1190, 0.36, { t: lt, k: kcam, rot: -0.1 + wig });
+  drawBoss(g, 590, 1090 + 4 * Math.sin(lt * 2.4), 0.8 * pop(lt, tBoss - 0.3, 0.35), '#ffe9b0', C.sun);
+  drawBoss(g, 790, 1112 + 4 * Math.sin(lt * 2.4 + 1.5), 0.8 * pop(lt, tBoss - 0.2, 0.35), '#d9d2ff', '#ffffff', 1, '#3a1366', '#22c55e');
+  // a speech bubble: the words appear as they are said
+  const kb = pop(lt, tTold - 0.1, 0.35);
+  if (kb > 0) {
+    g.save(); g.translate(535, 705); g.scale(kb, kb);
+    g.shadowColor = 'rgba(30,0,40,0.4)'; g.shadowBlur = 26; g.shadowOffsetY = 12;
+    bubblePath(g, 730, 340, 56, 1, 1); g.fillStyle = '#ffffff'; g.fill(); g.shadowColor = 'transparent';
+    g.lineWidth = 9; g.strokeStyle = '#2a0f4a'; g.stroke();
+    const rows = [[['THAT\u2019S', tThat], ['CUTE,', tCute]], [['BUT', tBut], ['DON\u2019T', tDont]], [['TELL', tTell], ['ANYONE.', tAny]]];
+    g.font = font(700, 76, 'Space Grotesk'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    const sp = g.measureText(' ').width;
+    rows.forEach((row, ri) => {
+      const ws = row.map(([w]) => g.measureText(w).width), tot = ws.reduce((a, b) => a + b, 0) + sp * (row.length - 1);
+      let x = -tot / 2;
+      row.forEach(([w, tw], wi) => {
+        const kw = pop(lt, tw - 0.05, 0.25);
+        if (kw > 0) {
+          g.save(); g.translate(x + ws[wi] / 2, (ri - 1) * 96 - 4); g.scale(kw, kw);
+          g.fillStyle = lt >= tw && lt < tw + 0.5 ? '#e11d48' : '#2a0f4a'; g.fillText(w, 0, 0); g.restore();
+        }
+        x += ws[wi] + sp;
+      });
+    });
+    g.restore();
+  }
+  drawShh(g, 878, 528, 66, pop(lt, tAny - 0.05, 0.35), lt - tAny);
+  const kz = pop(lt, tCute, 0.3) * (1 - seg(lt, tCute + 0.7, tCute + 1.0));
+  if (kz > 0) { sparkle(g, 160, 620, 30 * kz, '#fff6c8'); sparkle(g, 905, 820, 24 * kz, '#ffffff'); }
+}
+
+// 5. Today, people take about 2 trillion photos every year, almost all on phones. Not so cute after all.
+function sPayoff(g, lt, s) {
+  const tNot = s.W(13);
+  const mixK = ease(seg(lt, tNot - 0.3, tNot + 0.25));
+  drawBackdrop(g, lt, palMix(PAL.payoff, PAL.twist, mixK), 'rays', 'stripes', mixK, 1 - mixK);
+  const tPeople = s.W(1), tTake = s.W(2), t2 = s.W(4), tPhotos = s.W(6), tEvery = s.W(7), tAlmost = s.W(9), tOn = s.W(11), tPhones = s.W(12), tCute = s.W(15), tAll = s.W(17);
+  const aOut = 1 - ease(seg(lt, tNot - 0.25, tNot + 0.1));
+  if (aOut > 0) {
+    g.save(); g.globalAlpha *= aOut;
+    // the flood of photos pours out of the phone
+    for (let i = 0; i < 34; i++) {
+      const u = lt - (tTake + i * 0.12);
+      if (u < 0 || u > 1.6) continue;
+      const a = -2.6 + 2.05 * hash(i + 3), sp = 480 + 420 * hash(i + 9);
+      const px = 335 + Math.cos(a) * sp * u, py = 900 + Math.sin(a) * sp * u + 300 * u * u;
+      if (px < -80 || px > W + 80 || py > H) continue;
+      drawThumb(g, px, py, (64 + 50 * hash(i + 21)) * clamp(u / 0.15), u * (1.5 + 2 * hash(i + 5)) * (hash(i) > 0.5 ? 1 : -1), (i * 41) % 360, clamp((1.6 - u) / 0.4));
+    }
+    drawPhone(g, 335, 1040, 0.78, { k: pop(lt, 0.08, 0.4), t: lt });
+    // the number
+    const kn = pop(lt, t2 - 0.1, 0.35);
+    if (kn > 0) {
+      g.save(); g.translate(540, 585); g.scale(kn, kn);
+      let size = 150; g.font = font(700, size, 'Space Grotesk');
+      while (g.measureText('2 TRILLION').width > 840) { size -= 6; g.font = font(700, size, 'Space Grotesk'); }
+      g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+      g.shadowColor = 'rgba(255,216,74,0.55)'; g.shadowBlur = 44;
+      outlined(g, '2 TRILLION', 0, 0, '#ffffff', 'rgba(8,30,90,0.92)', 26);
+      g.restore();
+    }
+    drawPill(g, 540, 712, 'PHOTOS EVERY YEAR', pop(lt, tPhotos - 0.1, 0.3), C.sun, 40);
+    const ke = seg(lt, tEvery, tEvery + 0.3);
+    if (ke > 0) {
+      g.save(); g.globalAlpha *= ke; g.font = font(700, 28, 'Space Grotesk'); g.letterSpacing = '5px'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.lineJoin = 'round'; g.lineWidth = 8; g.strokeStyle = 'rgba(10,30,90,0.85)'; g.strokeText('2024–25 ESTIMATES', 543, 782);
+      g.fillStyle = '#ffffff'; g.fillText('2024–25 ESTIMATES', 543, 782); g.letterSpacing = '0px'; g.restore();
+    }
+    // almost all of them on phones
+    drawRing(g, 745, 1035, 108, 0.94 * easeOut(seg(lt, tAlmost, tPhones + 0.1)), pop(lt, tAlmost - 0.1, 0.35), '94%');
+    drawPill(g, 745, 1192, 'ON PHONES', pop(lt, tOn - 0.1, 0.3), C.sun, 34);
+    const kz = pop(lt, t2, 0.3) * (1 - seg(lt, t2 + 0.8, t2 + 1.1));
+    if (kz > 0) { sparkle(g, 150, 560, 36 * kz, '#ffffff'); sparkle(g, 905, 520, 30 * kz, C.sun); sparkle(g, 860, 700, 22 * kz, '#fff6c8'); }
+    g.restore();
+  }
+  // not so cute after all: the old camera is back, and stamped
+  const bK = ease(seg(lt, tNot - 0.2, tNot + 0.3));
+  if (bK > 0) {
+    drawCamera(g, 540, 1045, 0.95 * bK, { t: lt, ang: lt * 1.6, sx: 1 + 0.05 * Math.sin(lt * 6) * (1 - bK), sy: 1 });
+    if (lt >= tCute - 0.05) drawStampBox(g, 540, 640, 'NOT SO CUTE', 1 + 0.8 * (1 - easeOut(seg(lt, tCute - 0.05, tCute + 0.15))), -0.07, '#e11d48', 78);
+    if (lt >= tCute - 0.05) drawShock(g, 540, 640, seg(lt, tCute + 0.08, tCute + 0.6), 120, 420);
+    const ka = pop(lt, tAll, 0.3);
+    if (ka > 0) { sparkle(g, 170, 800, 38 * ka, '#ffffff'); sparkle(g, 890, 780, 30 * ka, C.sun); sparkle(g, 540, 850, 24 * ka, '#fff6c8'); }
+  }
+}
+// ---------- the TechQissa logo and outro (shared with every episode) ----------
+// 8. This is TechQissa. Stories behind the technology we use every day.
+const TRACES = [[[0, 45], [0, -148]], [[-80, 30], [-80, -60], [-158, -138]], [[80, 30], [80, -60], [158, -138]]];
+const NODES = [[0, -176, 25], [-178, -158, 23], [178, -158, 23]];
+function drawMarkAnim(g, cx, cy, s, pb, pt, pn, lt) {
+  g.save(); g.translate(cx, cy); g.scale(s, s);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  const page = (side, dy, grow) => {
+    g.beginPath();
+    g.moveTo(0, 40 + dy);
+    g.quadraticCurveTo(-100 * side, -5 + dy, -(215 + grow) * side, 20 + dy);
+    g.lineTo(-(215 + grow) * side, 165 + dy + grow);
+    g.quadraticCurveTo(-100 * side, 140 + dy + grow, 0, 190 + dy + grow);
+    g.closePath();
+  };
+  if (pb > 0) {
+    g.save(); g.globalAlpha *= clamp(pb);
+    g.translate(0, 110); g.scale(0.8 + 0.2 * pb, 0.8 + 0.2 * pb); g.translate(0, -110);
+    for (const side of [1, -1]) { page(side, 16, 8); g.fillStyle = '#9a6a24'; g.fill(); }
+    const pg = gold(g, -10, 200);
+    for (const side of [1, -1]) {
+      page(side, 0, 0); g.fillStyle = pg; g.fill();
+      g.strokeStyle = 'rgba(10,20,36,0.3)'; g.lineWidth = 7;
+      for (let k = 0; k < 3; k++) {
+        g.beginPath(); g.moveTo(-30 * side, 70 + 30 * k);
+        g.quadraticCurveTo(-105 * side, 36 + 30 * k, -188 * side, 56 + 30 * k); g.stroke();
+      }
+    }
+    g.strokeStyle = 'rgba(90,60,20,0.6)'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(0, 42); g.lineTo(0, 188); g.stroke();
+    g.restore();
+  }
+  if (pt > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 13;
+    TRACES.forEach(tr => partialLine(g, tr, pt));
+    g.restore();
+  }
+  if (pn > 0) {
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.8)'; g.shadowBlur = 26; g.strokeStyle = C.cyan; g.lineWidth = 10;
+    for (const [x, y, r] of NODES) { g.beginPath(); g.arc(x, y, r * pn, 0, TAU); g.fillStyle = C.navy; g.fill(); g.stroke(); }
+    g.restore();
+    for (const [x, y] of NODES) { g.beginPath(); g.arc(x, y, 8 * pn, 0, TAU); g.fillStyle = C.cyan; g.fill(); }
+    sparkle(g, -100, -222, 22 * pn * (0.8 + 0.2 * Math.sin(lt * 3)), C.gold0);
+    sparkle(g, 112, -250, 15 * pn * (0.8 + 0.2 * Math.sin(lt * 3 + 2)), C.gold0);
+  }
+  g.restore();
+}
+function sOutro(g, lt, s) {
+  const gl = easeOut(seg(lt, 0, 1));
+  const hg = g.createRadialGradient(540, 690, 40, 540, 690, 600);
+  hg.addColorStop(0, `rgba(98,214,232,${0.13 * gl})`); hg.addColorStop(1, 'rgba(98,214,232,0)');
+  g.fillStyle = hg; g.fillRect(0, 0, W, H);
+  drawMarkAnim(g, 540, 690, 1.1, easeOut(seg(lt, 0, 0.5)), ease(seg(lt, 0.35, 1.0)), back(seg(lt, 0.9, 1.25)), lt);
+  const tq = s.Wf('techqissa'), kw = easeOut(seg(lt, tq - 0.25, tq + 0.35));
+  if (kw > 0) {
+    g.save(); g.globalAlpha = kw; g.translate(0, 30 * (1 - kw));
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    g.font = font(700, 132, 'Space Grotesk'); const tw = g.measureText('Tech').width;
+    g.font = font(700, 136, 'Playfair Display'); const qw = g.measureText('Qissa').width;
+    const x0 = 540 - (tw + 8 + qw) / 2, base = 1150;
+    g.font = font(700, 132, 'Space Grotesk');
+    g.save(); g.shadowColor = 'rgba(98,214,232,0.45)'; g.shadowBlur = 26; g.fillStyle = C.cyan; g.fillText('Tech', x0, base); g.restore();
+    g.font = font(700, 136, 'Playfair Display'); g.fillStyle = gold(g, base - 105, base + 15);
+    g.fillText('Qissa', x0 + tw + 8, base);
+    g.strokeStyle = 'rgba(212,168,79,0.7)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(540 - 120 * kw, base + 38); g.lineTo(540 + 120 * kw, base + 38); g.stroke();
+    g.restore();
+  }
+  const words = s.line.phrases[1].idx.map(i => s.line.words[i]);
+  g.save(); g.font = font(500, 48, 'Space Grotesk'); g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width;
+  [words.slice(0, 4), words.slice(4)].forEach((row, ri) => {
+    const txt = row.map(w => w.w.replace(/\.$/, '')), widths = txt.map(t => g.measureText(t).width);
+    let x = 540 - (widths.reduce((a, b) => a + b, 0) + sp * (row.length - 1)) / 2;
+    row.forEach((w, i) => {
+      const a = easeOut(seg(lt, w.t0 - s.t0 - 0.05, w.t0 - s.t0 + 0.25));
+      g.globalAlpha = a; g.fillStyle = 'rgba(244,233,208,0.92)';
+      g.fillText(txt[i], x, 1258 + ri * 66 + 12 * (1 - a));
+      x += widths[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// split: how many words each caption chunk holds, so names and phrases stay together
+// tr 'wipe': the scene opens as a circle that grows from wc; wc is where it starts
+const CFG = {
+  hook: { draw: sHook, cap: true, split: [3, 2, 2, 3, 2, 2] },
+  build: { draw: sBuild, cap: true, tr: 'wipe', wc: [540, 560], split: [2, 2, 2, 2, 2, 2] },
+  pixels: { draw: sPixels, cap: true, tr: 'wipe', wc: [540, 820], split: [2, 2, 2, 2, 2, 1] },
+  twist: { draw: sTwist, cap: true, tr: 'wipe', wc: [540, 860], split: [2, 2, 2, 2, 2, 2] },
+  payoff: { draw: sPayoff, cap: true, tr: 'wipe', wc: [540, 900], split: [2, 2, 2, 2, 1, 2, 2, 3, 2] },
+  outro: { draw: sOutro, cap: false, tr: 'wipe', wc: [540, 690], bg: true, still: true },
+};
+SCN.forEach(s => { s.cfg = CFG[s.id]; });
+
+// ---------- captions ----------
+const SMALL = new Set(['a', 'an', 'the', 'of', 'on', 'in', 'is', 'with', 'and', 'to', 'into', 'this', 'every', 'for']);
+function buildChunks(s) {
+  const words = s.line.words;
+  let out = [];
+  if (s.cfg.split) {
+    let i = 0;
+    for (const n of s.cfg.split) { out.push(words.slice(i, i + n).map((_, k) => i + k)); i += n; }
+    if (i !== words.length) throw new Error('caption split does not cover ' + s.id + ': ' + i + ' of ' + words.length);
+  } else {
+    s.line.phrases.forEach(ph => {
+      let cur = [];
+      ph.idx.forEach(i => {
+        const len = cur.reduce((a, j) => a + words[j].w.length + 1, 0) + words[i].w.length;
+        if (cur.length && (cur.length >= 3 || len > 17)) {
+          const moved = [];
+          while (cur.length > 1 && SMALL.has(norm(words[cur[cur.length - 1]].w))) moved.unshift(cur.pop());
+          out.push(cur); cur = moved;
+        }
+        cur.push(i);
+      });
+      if (cur.length) out.push(cur);
+    });
+  }
+  return out.map(idx => ({ idx, t0: words[idx[0]].t0 - 0.06 })).map((c, n, arr) => {
+    const last = words[c.idx[c.idx.length - 1]];
+    c.t1 = n < arr.length - 1 ? Math.min(arr[n + 1].t0, last.t1 + 0.6) : last.t1 + 0.45;
+    c.gap = n === arr.length - 1 || arr[n + 1].t0 > c.t1 + 1e-6;
+    return c;
+  });
+}
+SCN.forEach(s => { s.chunks = s.cfg.cap ? buildChunks(s) : []; });
+function drawCaptions(g, t) {
+  for (const s of SCN) for (const c of s.chunks) if (t >= c.t0 && t < c.t1) drawChunk(g, s, c, t);
+}
+function drawChunk(g, s, c, t) {
+  const words = c.idx.map(i => s.line.words[i]);
+  g.save();
+  g.font = font(700, 74, 'Space Grotesk'); g.textBaseline = 'middle'; g.textAlign = 'left';
+  const sp = g.measureText(' ').width, ws = words.map(w => g.measureText(w.w).width);
+  const total = ws.reduce((a, b) => a + b, 0) + sp * (words.length - 1);
+  let lines = [words.map((w, i) => i)];
+  if (total > 860 && words.length > 1) {
+    let best = 1, diff = Infinity;
+    for (let k = 1; k < words.length; k++) {
+      const a = ws.slice(0, k).reduce((x, y) => x + y, 0), b = total - a - sp;
+      if (Math.abs(a - b) < diff) { diff = Math.abs(a - b); best = k; }
+    }
+    lines = [lines[0].slice(0, best), lines[0].slice(best)];
+  }
+  const pop = 0.9 + 0.1 * back(seg(t, c.t0, c.t0 + 0.18));
+  g.globalAlpha = easeOut(seg(t, c.t0, c.t0 + 0.1)) * (c.gap ? 1 - seg(t, c.t1 - 0.08, c.t1) : 1);
+  g.translate(540, 1330); g.scale(pop, pop);
+  lines.forEach((ln, li) => {
+    const lw = ln.reduce((a, i) => a + ws[i], 0) + sp * (ln.length - 1);
+    let x = -lw / 2;
+    const y = (li - (lines.length - 1) / 2) * 90;
+    ln.forEach(i => {
+      const w = words[i], next = i < words.length - 1 ? words[i + 1].t0 : w.t1 + 0.3;
+      g.lineJoin = 'round'; g.lineWidth = 15; g.strokeStyle = 'rgba(30,6,56,0.95)';
+      g.shadowColor = 'rgba(20,0,40,0.5)'; g.shadowBlur = 16; g.strokeText(w.w, x, y);
+      g.shadowBlur = 0;
+      g.fillStyle = t >= w.t0 && t < next ? C.sun : '#ffffff'; g.fillText(w.w, x, y);
+      x += ws[i] + sp;
+    });
+  });
+  g.restore();
+}
+
+// ---------- title: the channel's niche and the video's title, on screen from the first frame ----------
+function drawTitle(g, t) {
+  const k = ease(seg(t, S.build.t0 - 0.35, S.build.t0 + 0.5)), out = 1 - seg(t, S.outro.t0 - 0.2, S.outro.t0 + 0.3);
+  if (out <= 0) return;
+  g.save(); g.globalAlpha = out;
+  // 1. "TECH STORIES": what this channel is, visible from the very first frame
+  const tScale = lerp(1, 0.86, k);        // no entrance: the tag is fully there at frame 0, because the cover and the grid thumbnail may be the first frame
+  if (tScale > 0.001) {
+    g.save(); g.translate(540, lerp(285, 152, k)); g.scale(tScale, tScale);
+    g.font = font(700, 34, 'Space Grotesk'); g.letterSpacing = '9px';
+    const w = g.measureText('TECH STORIES').width + 96, h = 70;
+    g.shadowColor = 'rgba(20,0,40,0.4)'; g.shadowBlur = 18; g.shadowOffsetY = 8;
+    g.fillStyle = 'rgba(42,15,74,0.96)'; rrect(g, -w / 2, -h / 2, w, h, h / 2); g.fill(); g.shadowColor = 'transparent';
+    g.strokeStyle = C.sun; g.lineWidth = 4; g.stroke();
+    g.fillStyle = C.sun; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('TECH STORIES', 5, 3);
+    g.letterSpacing = '0px'; g.restore();
+  }
+  // 2. the title of the story
+  const a1 = 1, a2 = 1;
+  g.save(); g.translate(540, lerp(585, 328, k)); g.scale(lerp(1, 0.46, k), lerp(1, 0.46, k));
+  if (k > 0) {           // a dark badge that grows in as the title settles into the header
+    g.save(); g.globalAlpha = out * k;
+    g.fillStyle = 'rgba(42,15,74,0.93)'; rrect(g, -430, -235, 860, 355, 80); g.fill();
+    g.strokeStyle = 'rgba(255,216,74,0.6)'; g.lineWidth = 7; g.stroke();
+    g.restore();
+  }
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.lineJoin = 'round';
+  g.save(); g.globalAlpha = out * a1; g.translate(0, 22 * (1 - a1));
+  let fs = 52; g.font = font(700, fs, 'Space Grotesk'); g.letterSpacing = '10px';
+  while (g.measureText('THE FIRST DIGITAL').width > 800 && fs > 30) { fs -= 2; g.font = font(700, fs, 'Space Grotesk'); }
+  g.lineWidth = 16; g.strokeStyle = 'rgba(40,6,66,0.85)'; g.strokeText('THE FIRST DIGITAL', 5, -150);
+  g.fillStyle = '#7df9ff'; g.fillText('THE FIRST DIGITAL', 5, -150);
+  g.letterSpacing = '0px'; g.restore();
+  if (a2 > 0.001) {
+    g.save(); g.globalAlpha = out * clamp(a2); g.translate(0, -20); g.scale(a2, a2); g.translate(0, 20);
+    let hs = 240; g.font = font(700, hs, 'Playfair Display');
+    while (g.measureText('Camera').width > 800 && hs > 120) { hs -= 6; g.font = font(700, hs, 'Playfair Display'); }
+    g.shadowColor = 'rgba(30,0,50,0.55)'; g.shadowBlur = 26; g.shadowOffsetY = 8;
+    g.lineWidth = 24; g.strokeStyle = 'rgba(40,6,66,0.9)'; g.strokeText('Camera', 0, 70);
+    g.shadowColor = 'transparent';
+    g.fillStyle = gold(g, -110, 80); g.fillText('Camera', 0, 70);
+    g.restore();
+  }
+  g.restore();
+  g.restore();
+}
+
+// ---------- compositing ----------
+const LA = newLayer(), LB = newLayer(), XF = 0.4, WIPE = [0.2, 0.25];   // a wipe opens 0.2 s before its scene and closes 0.25 s after
+function renderScene(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(BG, 0, 0);
+  drawDust(ctx, t);
+  const active = [];
+  SCN.forEach((s, i) => {
+    const next = SCN[i + 1], isW = i > 0 && s.cfg.tr === 'wipe', isF = i > 0 && s.cfg.tr === 'fade';
+    const fin = isF ? XF / 2 : isW ? WIPE[0] : 0;
+    const fout = next && next.cfg.tr === 'fade' ? XF / 2 : next && next.cfg.tr === 'wipe' ? WIPE[1] : 0;
+    if (t < s.t0 - fin || t >= s.t1 + fout) return;
+    let a = 1;
+    if (isF && t < s.t0 + fin) a = Math.min(a, ease((t - s.t0 + fin) / (2 * fin)));
+    if (next && next.cfg.tr === 'fade' && t > s.t1 - fout) a = Math.min(a, 1 - ease((t - s.t1 + fout) / (2 * fout)));
+    active.push([s, a, isW ? seg(t, s.t0 - WIPE[0], s.t0 + WIPE[1]) : 1]);
+  });
+  active.forEach(([s, a, wp], n) => {
+    const L = n === 0 ? LA : LB, g = L.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, W, H);
+    g.save();
+    if (!s.cfg.still) {                       // a slow push-in keeps every scene alive
+      const z = 1 + 0.035 * seg(t - s.t0, 0, s.L);
+      g.translate(0, -40); g.translate(540, 960); g.scale(z, z); g.translate(-540, -960);
+    }
+    s.cfg.draw(g, t - s.t0, s);
+    g.restore();
+    if (s.cfg.tr === 'wipe' && wp < 1) {      // the new scene opens inside a growing circle
+      const [cx, cy] = s.cfg.wc, R = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy)) + 40, r = R * ease(wp);
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.clip();
+      if (s.cfg.bg) { ctx.drawImage(BG, 0, 0); drawDust(ctx, t); }       // a scene that sits on the navy backdrop brings it along
+      ctx.drawImage(L, 0, 0); ctx.restore();
+      if (wp > 0) {
+        ctx.save(); ctx.lineWidth = 22 * (1 - wp) + 4;
+        ctx.strokeStyle = `rgba(255,216,74,${0.8 * (1 - wp)})`; ctx.beginPath(); ctx.arc(cx, cy, r + 18, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = `rgba(255,255,255,${0.95 * (1 - wp * wp)})`; ctx.lineWidth = 10 * (1 - wp) + 3;
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke(); ctx.restore();
+      }
+    } else { ctx.globalAlpha = a; ctx.drawImage(L, 0, 0); ctx.globalAlpha = 1; }
+  });
+  drawTitle(ctx, t);
+  ctx.drawImage(VIG, 0, 0);
+  { const fi = Math.floor(t * 30 + 1e-6); ctx.drawImage(GRAIN, -((fi * 53) % 256), -((fi * 97) % 256)); }
+  drawCaptions(ctx, t);
+  const end = seg(t, DURATION - 0.7, DURATION);
+  if (end > 0) { ctx.globalAlpha = end; ctx.drawImage(BG, 0, 0); ctx.globalAlpha = 1; }
+}
+
+// ---------- sound cues (audio/mix.py turns these into the soundtrack) ----------
+function sfxEvents() {
+  const ev = [];
+  const at = (s, lt, k, extra) => ev.push(Object.assign({ t: +(s.t0 + lt).toFixed(3), k }, extra || {}));
+  const Hk = S.hook, B = S.build, Px = S.pixels, T = S.twist, P = S.payoff, O = S.outro;
+  // every circle wipe: air rising, then a whoosh
+  [B, Px, T, P, O].forEach((s, i) => { at(s, -0.62, 'swell', { d: 0.45, v: i }); at(s, -0.2, 'whoosh', { d: 0.5, v: 11 + i }); });
+  // hook: the tag and the question, the camera, 23 ticking up, the flash, the photo
+  const hCam = Hk.W(6), hTook = Hk.W(7), h23 = Hk.W(8), hSec = Hk.W(9), hPh = Hk.W(13);
+  at(Hk, 0.04, 'pop', { v: 1 });
+  [0, 1, 2, 3].forEach(i => at(Hk, 0.1 + 0.15 * i, 'blip', { v: i + 1 }));
+  at(Hk, hCam - 0.1, 'pop', { v: 2 });
+  at(Hk, hCam - 0.02, 'boing', { v: 0 });
+  at(Hk, hCam + 0.02, 'shimmer', { v: 2 });
+  at(Hk, hTook - 0.12, 'pop', { v: 3 });
+  const c0 = h23 - 0.05, c1 = hSec + 0.35;
+  at(Hk, c0, 'whirr', { d: c1 - c0 + 0.1 });
+  for (let n = 1; n <= 23; n++) at(Hk, c0 + (n / 23) * (c1 - c0), 'tick', { v: n });
+  at(Hk, c0 + (10 / 23) * (c1 - c0) - 0.03, 'flap', { v: 1 });
+  at(Hk, c0 + (20 / 23) * (c1 - c0) - 0.03, 'flap', { v: 2 });
+  at(Hk, hPh - 0.58, 'charge', { d: 0.5 });
+  at(Hk, hPh - 0.07, 'shutter', { v: 0 });
+  at(Hk, hPh, 'shimmer', { v: 3 });
+  at(Hk, hPh + 0.22, 'pop', { v: 2 });
+  at(Hk, hPh + 0.5, 'ding', { v: 0 });
+  // build: the year, Steve Sasson, the camera on a scale, eight pounds
+  const b75 = B.W(1), bKod = B.W(2), bSteve = B.W(4), bSass = B.W(5), bBuilt = B.W(6), bWeigh = B.W(9), bEight = B.W(10), bPounds = B.W(11);
+  [0, 1, 2, 3].forEach(i => at(B, b75 - 0.07 + i * 0.09, 'flap', { v: i }));
+  at(B, b75 + 0.4, 'shimmer', { v: 5 });
+  at(B, bKod - 0.42, 'whoosh', { d: 0.35, v: 3 });
+  at(B, bSteve - 0.25, 'pop', { v: 1 });
+  at(B, bSass - 0.3, 'pop', { v: 2 });
+  at(B, bSass - 0.2, 'blip', { v: 4 });
+  at(B, bBuilt - 0.3, 'pop', { v: 3 });
+  at(B, bBuilt - 0.08, 'whoosh', { d: 0.3, v: 4 });
+  at(B, bBuilt + 0.4, 'thud');
+  at(B, bBuilt + 0.43, 'boing', { v: 1 });
+  at(B, bBuilt + 0.45, 'shimmer', { v: 6 });
+  for (let i = 0; i < 8; i++) at(B, bWeigh + 0.03 + i * 0.075, 'blip', { v: 2 + i });
+  at(B, bWeigh + 0.05, 'boing', { v: 2 });
+  at(B, bEight - 0.1, 'pop', { v: 2 });
+  at(B, bEight + 0.05, 'ding', { v: 1 });
+  at(B, bPounds, 'shimmer', { v: 7 });
+  // pixels: the photo, the colour draining away, 100 and 100, the magnifier
+  const pBlack = Px.W(3), p100a = Px.W(7), p100b = Px.W(9), pPix = Px.W(10);
+  at(Px, 0.12, 'pop', { v: 2 });
+  at(Px, pBlack - 0.1, 'pop', { v: 1 });
+  at(Px, pBlack - 0.02, 'nope');
+  at(Px, p100a - 0.2, 'whoosh', { d: 0.3, v: 5 });
+  [0, 1, 2].forEach(i => at(Px, p100a - 0.05 + i * 0.08, 'flap', { v: i + 1 }));
+  at(Px, p100b - 0.2, 'whoosh', { d: 0.3, v: 6 });
+  [0, 1, 2].forEach(i => at(Px, p100b - 0.05 + i * 0.08, 'flap', { v: i + 2 }));
+  at(Px, pPix - 0.4, 'whoosh', { d: 0.45, v: 7 });
+  at(Px, pPix + 0.05, 'pop', { v: 3 });
+  at(Px, pPix + 0.5, 'shimmer', { v: 1 });
+  // twist: Sasson and his bosses, the speech bubble, "don't tell anyone"
+  const tSas = T.W(0), tBoss = T.W(3), tTold = T.W(4), tWords = [6, 7, 8, 9, 10, 11].map(i => T.W(i)), tCute = T.W(7), tAny = T.W(11);
+  at(T, tSas - 0.25, 'pop', { v: 1 });
+  at(T, tSas + 0.15, 'pop', { v: 3 });
+  at(T, tBoss - 0.3, 'pop', { v: 2 });
+  at(T, tBoss - 0.2, 'pop', { v: 0 });
+  at(T, tTold - 0.1, 'pop', { v: 3 });
+  at(T, tTold - 0.08, 'whoosh', { d: 0.3, v: 8 });
+  tWords.forEach((w, i) => at(T, w - 0.04, 'tick', { v: i }));
+  at(T, tCute, 'shimmer', { v: 1 });
+  at(T, tCute + 0.05, 'boing', { v: 2 });
+  at(T, tAny - 0.04, 'shh');
+  at(T, tAny, 'pop', { v: 2 });
+  // payoff: a phone, a flood of photos, 2 trillion, 94 per cent, then the old camera is back
+  const yPe = P.W(1), yTake = P.W(2), y2 = P.W(4), yPh = P.W(6), yEv = P.W(7), yAl = P.W(9), yOn = P.W(11), yPhs = P.W(12), yNot = P.W(13), yCute = P.W(15), yAll = P.W(17);
+  at(P, 0.1, 'pop', { v: 1 });
+  for (let i = 0; i < 15; i++) at(P, yTake + i * 0.24, 'blip', { v: (i * 3) % 7 });
+  at(P, y2 - 0.12, 'pop', { v: 2 });
+  at(P, y2 - 0.1, 'whoosh', { d: 0.35, v: 9 });
+  at(P, y2, 'shimmer', { v: 4 });
+  at(P, yPh - 0.1, 'pop', { v: 1 });
+  at(P, yEv, 'blip', { v: 5 });
+  at(P, yAl - 0.1, 'pop', { v: 2 });
+  for (let i = 0; i < 6; i++) at(P, yAl + i * 0.16, 'blip', { v: 1 + i });
+  at(P, yOn - 0.1, 'pop', { v: 3 });
+  at(P, yPhs + 0.1, 'ding', { v: 1 });
+  at(P, yNot - 0.35, 'whoosh', { d: 0.5, v: 10 });
+  at(P, yNot - 0.1, 'pop', { v: 0 });
+  at(P, yNot, 'boing', { v: 3 });
+  at(P, yCute - 0.02, 'stamp');
+  at(P, yCute + 0.2, 'shimmer', { v: 7 });
+  at(P, yAll, 'shimmer', { v: 3 });
+  at(P, yAll + 0.05, 'ding', { v: 0 });
+  at(O, 0.05, 'chime');
+  at(O, 1.0, 'shimmer', { v: 2 });
+  return ev.sort((a, b) => a.t - b.t);
+}
+function musicCues() {
+  const Hk = S.hook, B = S.build, Px = S.pixels, T = S.twist, P = S.payoff;
+  const mid = s => s.t0 + (s.line.phrases.length > 1 ? s.P(1) : s.L / 2);
+  return [[0, 'Cmaj7'], [mid(Hk), 'Am7'], [B.t0, 'Fmaj7'], [mid(B), 'Am7'], [Px.t0, 'Dm7'], [T.t0, 'Am7'], [T.t0 + T.P(1), 'G7'],
+    [P.t0, 'Fmaj7'], [P.t0 + P.P(1), 'Dm7'], [P.t0 + P.P(2), 'G7'], [P.t0 + P.P(3), 'Cmaj7'], [S.outro.t0, 'Cmaj7']]
+    .map(([t, chord]) => ({ t: +t.toFixed(3), chord }));
+}
+
+window.DURATION = DURATION;
+window.renderFrame = t => { renderScene(t); return cv.toDataURL('image/png'); };
+window.cues = () => ({ duration: DURATION, events: sfxEvents(), music: musicCues() });
+window.ready = (async () => {
+  await Promise.all([
+    document.fonts.load(font(500, 40, 'Space Grotesk'), 'Stories'),
+    document.fonts.load(font(700, 40, 'Space Grotesk'), 'TECH STORIES THE FIRST DIGITAL DID YOU KNOW? SEC STEVE SASSON KODAK ENGINEER -- LB 8 POUNDS BLACK & WHITE 100 + THAT’S CUTE, BUT DON’T TELL ANYONE. 2 TRILLION PHOTOS EVERY YEAR 2024–25 ESTIMATES 94% ON PHONES NOT SO CUTE 1975 0123456789 ? @ + “” ’ — : ! , -'),
+    document.fonts.load(font(700, 40, 'Playfair Display'), 'Camera Tech Qissa THE FIRST'),
+  ]);
+  buildBackground();
+  buildPhoto();
+})();
+
+if (!RENDER) {        // live preview: loops silently; click to play from the start with sound
+  const audio = new Audio('audio/mix.wav');
+  audio.onerror = () => { if (!audio.src.endsWith('narration.wav')) audio.src = 'audio/narration.wav'; };
+  const start = performance.now();
+  cv.addEventListener('click', () => { if (audio.paused) { audio.currentTime = 0; audio.play(); } else audio.pause(); });
+  const loop = () => {
+    renderScene(audio.paused ? ((performance.now() - start) / 1000) % DURATION : audio.currentTime);
+    requestAnimationFrame(loop);
+  };
+  window.ready.then(loop);
+}
+</script>
+</body>
+</html>
